@@ -118,7 +118,7 @@ Nothing installed yet? The [free website scan](https://cybrsoldier.com/quantum/c
 This is the result for [Pebble Books](examples/pebble-books), a small made up bookshop. The long notes are cut here, so it is easier to read.
 
 ```text
-Quantum Check 0.17.0 · code
+Quantum Check 0.18.0 · code
 Coverage: 4 checked / 4 selected · 8 entries visited · 0 excluded
 Found: 3 used in code · 3 in files and settings · 1 for the inventory
 
@@ -171,12 +171,12 @@ The report ends with the names of the guides that fit. Each guide says what to c
 quantum-check fix nginx
 ```
 
-There are guides for nginx, Apache, OpenSSH, Go, Java, Kotlin, Node.js, Python, C and C++, C#, Rust, PHP, old ciphers, old hashes, small keys, signatures and P-256. Quantum Check never changes your files. You do, or your AI coding tool does after you say yes.
+There are guides for nginx, Apache, OpenSSH, Go, Java, Kotlin, Node.js, Python, C and C++, C#, Rust, PHP, Ruby, Swift, old ciphers, old hashes, small keys, signatures and P-256. Quantum Check never changes your files. You do, or your AI coding tool does after you say yes.
 
 **With an AI coding tool.** Our skill teaches it to check your project, explain the list, and change one thing at a time. It tells the tool to ask you before each change, to run your tests and to push nothing. In Claude Code:
 
 ```sh
-claude plugin marketplace add cybrsoldier/quantum-check#v0.17.0 --sparse .claude-plugin skills
+claude plugin marketplace add cybrsoldier/quantum-check#v0.18.0 --sparse .claude-plugin skills
 claude plugin install quantum-check@quantum-check
 ```
 
@@ -186,30 +186,32 @@ Then ask: *"Check this project for old cryptography."* [Other tools, and how we 
 
 | Language | How it is read | Guides for changes |
 | --- | --- | --- |
-| JavaScript and TypeScript | Node.js, Web Crypto, login tokens (JWT), `@noble/curves`, `hash-wasm` and other common packages, also for wallets. The scripts in Vue and Svelte pages too | `node` |
+| JavaScript and TypeScript | Node.js, Web Crypto, login tokens (JWT), codes for a second login step, `@noble/curves`, `hash-wasm` and other common packages, also for wallets. The scripts in Vue and Svelte pages too | `node` |
 | Python | `cryptography`, `hashlib`, PyCryptodome, login tokens, `argon2`, `paramiko`, `py_ecc` and others | `python` |
 | Java | The cryptography of Java, Bouncy Castle, Tink, libsignal and JSch | `java` |
 | Kotlin | The same as in Java, what Android adds, such as its Keystore, OkHttp and Conscrypt, and cryptography-kotlin | `kotlin` |
 | Go | The standard library, `golang.org/x/crypto`, CIRCL, gnark-crypto and others | `go` |
 | C# | .NET, ASP.NET Core data protection, Bouncy Castle, the login tokens of Microsoft, jose-jwt and SSH.NET, and the functions of Windows | `csharp` |
-| Rust | RustCrypto, ring, aws-lc-rs, OpenSSL, sodiumoxide, `blst` and others | `rust` |
-| C and C++ | OpenSSL, libsodium, mbedTLS, wolfSSL, GnuTLS, libgcrypt, liboqs, Qt, and the calls of Windows and Mac | `c` |
-| PHP | OpenSSL, sodium, phpseclib, login tokens and the mail of Symfony. The code in Blade pages of Laravel too | `php` |
+| Rust | RustCrypto, ring, aws-lc-rs, rustls, OpenSSL, sodiumoxide, `blst` and others | `rust` |
+| C and C++ | OpenSSL, libsodium, mbedTLS, wolfSSL, GnuTLS, Nettle, libgcrypt, liboqs, Qt, and the calls of Windows and Mac | `c` |
+| PHP | OpenSSL, sodium, phpseclib, login tokens, the mail of Symfony and what Laravel adds, also in its Blade pages | `php` |
+| Ruby | OpenSSL, Digest, login tokens (`jwt`, `json-jwt`), `rbnacl`, `bcrypt`, `ed25519` and other common gems, and what Rails adds | `ruby` |
+| Swift | CryptoKit, Apple's Security library, CommonCrypto, swift-crypto, CryptoSwift, login tokens, swift-sodium and others | `swift` |
 | Solidity | Signature checks in contracts, OpenZeppelin and Solady | |
 
-The guides `old-hashes`, `small-keys` and `signatures` help in every language. When a folder has a language that is not read yet, such as Swift or Ruby, the report says so.
+The guides `old-hashes`, `small-keys` and `signatures` help in every language. When a folder has a language that is not read yet, such as Dart or Scala, the report says so.
 
 <details>
 <summary><b>Everything else it reads: libraries, certificates, settings, cloud files, containers, programs and servers</b></summary>
 
 | Area | What it reads |
 | --- | --- |
-| **Libraries** | Common dependency files, such as `package.json`, `requirements.txt`, `pom.xml`, `build.gradle`, `go.mod`, `.csproj`, `packages.lock.json`, `Cargo.toml`, `Cargo.lock` and `composer.json`. It says which libraries offer post quantum methods |
+| **Libraries** | Common dependency files, such as `package.json`, `requirements.txt`, `pom.xml`, `build.gradle`, `go.mod`, `.csproj`, `packages.lock.json`, `Cargo.toml`, `Cargo.lock`, `composer.json`, `Gemfile`, `Podfile` and `Package.swift`. It says which libraries offer post quantum methods |
 | **Certificates and keys** | Certificates and public keys: small RSA keys, SHA-1 signatures and dates that have passed or end within 30 days. For a private key it only notes that the file is there |
 | **TLS settings in code** | The oldest and newest TLS version, the key exchange groups and the ciphers that code sets, in all languages above except Solidity. It also shows settings that keep the post quantum key exchange out, such as `maxVersion: 'TLSv1.2'` |
 | **Constants and later steps** | A key size or a method in a constant of the same file, and later calls on a key or an object, such as `key.sign()`. [How it works](docs/using.md#constants-and-later-steps) |
 | **Functions of your own** | A size or a method that your code gives to its own function in another file. In Go, JavaScript, TypeScript, Python and C# the report has one finding, with the calls that lead to it. In Java and Kotlin each such call is a finding of its own. [How it works](docs/using.md#functions-of-your-own) |
-| **Keys in a cloud, in code** | Calls that make or use a key in AWS KMS, Google Cloud KMS or Azure Key Vault, in all languages above except Solidity. [How it works](docs/using.md#keys-in-aws-google-cloud-and-azure) |
+| **Keys in a cloud, in code** | Calls that make or use a key in AWS KMS, Google Cloud KMS or Azure Key Vault, in all languages above except Ruby, Swift and Solidity. [How it works](docs/using.md#keys-in-aws-google-cloud-and-azure) |
 | **Server settings** | Settings of nginx, Apache, HAProxy, Caddy, lighttpd, Traefik, Envoy, Postfix, PostgreSQL, OpenSSH and OpenSSL. It also sees when a post quantum key exchange is set. [Which files](docs/using.md#settings-of-servers) |
 | **Cloud and Kubernetes** | Keys and TLS settings in Terraform, Kubernetes and Helm files. A value that comes from a variable is `unknown` |
 | **Container images** | The files inside an image that you saved with `docker save`. Nothing in it is run |
@@ -309,7 +311,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cybrsoldier/quantum-check@v0.17.0
+      - uses: cybrsoldier/quantum-check@v0.18.0
 ```
 
 The report is on the page of the run, and up to 10 findings are shown as warnings beside the code. It does not stop anyone unless you ask for that. It can also show only what a pull request adds, or write one comment with what is new and what is gone. [All settings of the GitHub Action](docs/github-action.md)
@@ -318,8 +320,8 @@ The report is on the page of the run, and up to 10 findings are shown as warning
 
 ## How accurate is it?
 
-- **The method it names is almost always right.** We checked it on 44 well known open source projects. In the last check, with 20 of them and version 0.14.0, 3 of 200 findings were wrong. Two had the wrong purpose and one was a false alarm. None named a wrong method.
-- **It misses a lot.** In the last check it showed 46% of the calls of a cryptographic library, and 22% of all places that have to do with cryptography. It missed the most in C# and Kotlin. Most of the missed calls belong to libraries that it does not know. An empty list does not mean that there is nothing to find.
+- **The method it names is almost always right.** We checked it on 84 well known open source projects. The last two checks were for version 0.18.0, with 20 new programs each. 7 of 196 findings were wrong in one check and 1 of 195 in the other. None named a wrong method.
+- **It misses a lot.** In these two checks it showed 59% and 52% of the calls of a cryptographic library. Version 0.15.0 showed 37% and 38% of the same calls, and most of the gain is in Ruby and Swift, which are new. For RSA and elliptic curves it was only a third in the last check. An empty list does not mean that there is nothing to find.
 - **A new method in code is not `ready` yet.** The tool sees that your code names ML-KEM. It cannot see if that code runs.
 - **A `ready` website is about that one connection.** It says nothing about the servers behind it.
 - **It is not a certificate or an audit,** and it is no promise that you are safe from quantum computers.

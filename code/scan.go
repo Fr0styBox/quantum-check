@@ -111,16 +111,17 @@ type scanner struct {
 	probe         *bool          // Only says if a file would be read.
 	unread        map[string]int // Files in languages that no reader knows.
 	system        systemNotes
-	secret        string           // The folder with a sensitive name that is open. Only source code in it is read.
-	secretLeft    bool             // Something in it was left out.
-	java          *javaFollower    // What the Java files say about each other.
-	project       *projectIndex    // What the files in other languages call.
-	unindexed     bool             // There was an error in that.
-	crates        *crateModules    // The names that Rust modules give to crates.
-	includes      *cIncludes       // The libraries that the headers of a C project include.
-	inside        []packedFiles    // The packed files that are open, the innermost last.
-	held          int64            // Bytes of packed files that are open in memory.
-	counted       map[string]int64 // Files read for others, such as Rust modules, by the bytes counted, so no file counts twice.
+	secret        string            // The folder with a sensitive name that is open. Only source code in it is read.
+	secretLeft    bool              // Something in it was left out.
+	java          *javaFollower     // What the Java files say about each other.
+	project       *projectIndex     // What the files in other languages call.
+	unindexed     bool              // There was an error in that.
+	crates        *crateModules     // The names that Rust modules give to crates.
+	rustFiles     map[string]string // The Rust files with findings that are not in a folder for tests, by their locator.
+	includes      *cIncludes        // The libraries that the headers of a C project include.
+	inside        []packedFiles     // The packed files that are open, the innermost last.
+	held          int64             // Bytes of packed files that are open in memory.
+	counted       map[string]int64  // Files read for others, such as Rust modules, by the bytes counted, so no file counts twice.
 }
 
 // gradleKotlin is a build script that is a program in Kotlin.
@@ -232,7 +233,7 @@ func (s *scanner) scan(ctx context.Context, options Options, run *engine.Run) er
 		run.Limitations = append(run.Limitations, programLimits...)
 	}
 	run.Limitations = append(run.Limitations,
-		"Selected source patterns in JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, Go, C, C++, PHP and Solidity, selected key and TLS settings in Terraform, Kubernetes, Helm, Traefik and Envoy files, and supported text manifests only.",
+		"Selected source patterns in JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, Go, C, C++, PHP, Ruby, Swift and Solidity, selected key and TLS settings in Terraform, Kubernetes, Helm, Traefik and Envoy files, and supported text manifests only.",
 		"Textual source cues and server settings do not establish runtime behavior. Protected key bodies and unreadable formats remain unknown.",
 		"Server settings cover recognized directives in bounded local files. Includes, defaults, conditional behavior and installed cipher availability remain unobserved.",
 		"A site settings file is read past its initial probe only when the prefix contains a supported directive.",
@@ -245,7 +246,8 @@ func (s *scanner) scan(ctx context.Context, options Options, run *engine.Run) er
 	s.ctx, s.run, s.options, s.work = ctx, run, options, sourceWork(ctx)
 	s.java = &javaFollower{types: map[string]*javaType{}, alone: map[string]*javaType{}, loose: map[string]*javaType{}, named: map[string]bool{}, room: followedCalls * options.MaxFindings}
 	s.project = newProjectIndex()
-	s.crates, s.counted = newCrateModules(s.moduleFile), map[string]int64{}
+	s.crates, s.counted = newCrateModules(ctx, s.moduleFile, s.rustOwner, s.rustNames), map[string]int64{}
+	s.rustFiles = map[string]string{}
 	s.includes = newCIncludes(ctx, s.moduleFile, s.headerNames)
 	s.today = run.StartedAt.UTC().Format(dateFormat)
 	s.readIgnoreFile()
@@ -274,6 +276,7 @@ func (s *scanner) scan(ctx context.Context, options Options, run *engine.Run) er
 	} else if run.Coverage.Checked == 0 {
 		run.Skip(engine.WholeTree, engine.NothingToCheck)
 	}
+	s.markRustTests()
 	finish := s.followed()
 	s.followCalls()
 	finish()
@@ -509,13 +512,29 @@ func readLast(name string) bool {
 		return true
 	}
 	switch sourceLanguage(name) {
-	case "c", "php", "solidity", "kubernetes":
+	case "c", "php", "ruby", "swift", "solidity", "kubernetes":
 		return true
 	}
 	return false
 }
 
+// readerFailed is for a mistake in a reader of this tool.
+const readerFailed = "the reader of this file failed, please report it with a small example"
+
+// file reads one file. A mistake in one of the readers costs what comes from
+// this file and not the whole report, which lists the file as not read.
 func (s *scanner) file(name string, entry os.DirEntry) {
+	if !panicsEndScan {
+		defer func() {
+			if recover() != nil {
+				s.run.Skip(s.locator(name), readerFailed)
+			}
+		}()
+	}
+	s.oneFile(name, entry)
+}
+
+func (s *scanner) oneFile(name string, entry os.DirEntry) {
 	if !s.last && s.probe == nil && len(s.inside) == 0 && (readLast(name) || s.options.Programs && !knownInput(name)) {
 		s.later = append(s.later, laterFile{name, entry})
 		return
@@ -539,6 +558,7 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 	if s.options.Programs && s.program(name, entry) {
 		return
 	}
+	appManifest := appManifest(entry.Name())
 	settings := namedSettings || strings.EqualFold(extension, ".conf") ||
 		siteDirectory && (extension == "" || domainSiteSettingsName(entry.Name()))
 	terraform, terraformInJSON := terraformInput(name)
@@ -583,6 +603,8 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 		scan = s.contextParser(scanComposerLockContext)
 	case entry.Name() == "vcpkg.json":
 		scan = s.contextParser(scanVcpkgContext)
+	case appManifest != nil:
+		scan = s.contextParser(appManifest)
 	case entry.Name() == "go.mod":
 		scan = scanGoManifestContext(s.ctx, "go_mod")
 	case entry.Name() == "go.sum":
@@ -591,6 +613,8 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 		s.run.Skip(s.locator(name), "dependency lockfile format is outside npm package-lock scope")
 		return
 	case settings:
+	case sourceLanguage(name) == "ruby": // Also a Rakefile, which has no ending.
+		scan = rubySource(s.ctx)
 	default:
 		switch strings.ToLower(path.Ext(name)) {
 		case ".js", ".mjs", ".cjs":
@@ -610,7 +634,9 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 		case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".m", ".mm":
 			scan = boundedSource(withCFile(s.ctx, s.includes, name), "c")
 		case ".php":
-			scan = boundedSource(s.ctx, "php")
+			scan = boundedSource(withPage(s.ctx, name), "php")
+		case ".swift":
+			scan = swiftSource(s.ctx)
 		case ".sol":
 			scan = boundedSource(s.ctx, "solidity")
 		case ".go":
@@ -722,7 +748,9 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 			s.run.Coverage.Excluded++
 			return
 		}
-		if language != "" && !infrastructure(language) && !overflow {
+		if chainLanguage(language) {
+			named = curves // Its reader knows the names in the file already.
+		} else if language != "" && !infrastructure(language) && !overflow {
 			observations, inventory, named, overflow = s.withNames(text, values, language, observations, inventory, curves, findingsLeft)
 		}
 		if sourceLanguage(name) == "kotlin" {
@@ -746,6 +774,12 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 		observations = append(observations, more...)
 	}
 	where := s.facts(name)
+	if language == "rust" {
+		s.crates.see(name, content, where.context)
+		if where.context == "" && len(observations)+len(named)+len(inventory) != 0 {
+			s.rustFiles[locator] = name
+		}
+	}
 	where.read(s.ctx, content, settings, append(append(slices.Clip(observations), named...), inventory...))
 	if language == "java" && !settings && reason == "" {
 		s.java.read(s.ctx, text, locator, sourceLanguage(name) == "kotlin", func(lines []int) fileFacts { return where.kept(s.ctx, content, lines) })
@@ -976,8 +1010,17 @@ func readAhead(name string) bool { return path.Ext(name) == ".rs" || cHeaderFile
 // use super::ring_like::signature;, or a header of C. It counts in the byte
 // budget, and a large file is left out.
 func (s *scanner) moduleFile(name string) ([]byte, bool) {
-	if !readAhead(name) || engine.SensitiveName(name) || s.ctx.Err() != nil || s.ignore.match(s.ctx, name).reason != "" {
+	if s.ignore.match(s.ctx, name).reason != "" {
 		return nil, false // A file that the ignore file names is not read for this.
+	}
+	return s.rustOwner(name)
+}
+
+// rustOwner reads such a file also when the ignore file names it, to see which
+// modules it has.
+func (s *scanner) rustOwner(name string) ([]byte, bool) {
+	if !readAhead(name) || engine.SensitiveName(name) || s.ctx.Err() != nil {
+		return nil, false
 	}
 	limit := min(s.options.MaxFileBytes, s.options.MaxTotalBytes-s.readBytes, moduleFileBytes)
 	if limit <= 0 {
@@ -991,6 +1034,62 @@ func (s *scanner) moduleFile(name string) ([]byte, bool) {
 		s.counted[name] = s.readBytes - before
 	}
 	return content, gap == ""
+}
+
+// markRustTests marks what is in Rust files that only tests have. It comes at
+// the end, when it is known what each file uses.
+func (s *scanner) markRustTests() {
+	all := s.listed == nil && s.only == "" // Every file was read.
+	for _, found := range [][]engine.Observation{s.run.Observations, s.names, s.inventory} {
+		for i := range found {
+			name, rust := s.rustFiles[found[i].Locator]
+			if !rust || found[i].Context != "" || !s.crates.onlyInTests(name) {
+				continue
+			}
+			if !all {
+				if !s.otherRustFiles() {
+					return
+				}
+				all = true
+				if !s.crates.onlyInTests(name) {
+					continue
+				}
+			}
+			if s.ctx.Err() != nil {
+				s.stop("scan deadline reached") // What is left counts.
+				return
+			}
+			found[i].Context = "test"
+		}
+	}
+}
+
+// otherRustFiles reads what the files that are not on the list say about
+// others. It says if that is known for all of them.
+func (s *scanner) otherRustFiles() bool {
+	if s.root == nil {
+		return false
+	}
+	entries := 0
+	err := fs.WalkDir(s.root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if entries++; err != nil || s.ctx.Err() != nil || entries > s.options.MaxEntries {
+			return cmp.Or(err, s.ctx.Err(), fs.ErrInvalid)
+		}
+		if entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "node_modules") {
+			return fs.SkipDir
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".rs") || engine.SensitiveName(name) || s.crates.modules[name] != nil {
+			return nil
+		}
+		content, gap := s.readFile(name, min(s.options.MaxFileBytes, s.options.MaxTotalBytes-s.readBytes), false, false)
+		if gap != "" {
+			return fs.ErrInvalid
+		}
+		s.crates.see(name, content, fileContext(name))
+		return nil
+	})
+	s.crates.tests, s.crates.users = map[string]bool{}, map[string]map[string][]string{} // Ask again.
+	return err == nil
 }
 
 // moduleFileBytes is the most of a module file that is read for its names.

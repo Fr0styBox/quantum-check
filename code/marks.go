@@ -70,6 +70,9 @@ func fileContext(name string) string {
 		if sourceLanguage(base) == "c" && (lower == "3rdparty" || lower == "thirdparty") {
 			return "vendored"
 		}
+		if (extension == ".swift" || extension == ".plist") && (folder == "Pods" || folder == "Carthage" || folder == ".build" || folder == "SourcePackages") {
+			return "vendored"
+		}
 		// Foundry keeps what a project uses in lib, as in lib/solady/src/utils.
 		if extension == ".sol" && lower == "lib" && i+3 < len(parts) && (parts[i+2] == "src" || parts[i+2] == "contracts") {
 			return "vendored"
@@ -83,6 +86,9 @@ func fileContext(name string) string {
 			if last := folder[dot+1:]; last == "Test" || strings.HasSuffix(last, "Tests") {
 				return "test"
 			}
+		}
+		if extension == ".swift" && (folder == "Tests" || strings.HasSuffix(folder, "UITests") || strings.HasSuffix(folder, "Tests")) {
+			return "test" // Xcode names them after the app, as in ShopTests.
 		}
 	}
 	lower := strings.ToLower(base)
@@ -108,6 +114,14 @@ func fileContext(name string) string {
 	case ".sol":
 		if strings.HasSuffix(stem, ".t") {
 			return "test" // As in Vault.t.sol, for Foundry.
+		}
+	case ".rb":
+		if strings.HasPrefix(lower, "test_") || strings.HasSuffix(stem, "_test") || strings.HasSuffix(stem, "_spec") {
+			return "test"
+		}
+	case ".swift":
+		if name := strings.TrimSuffix(base, path.Ext(base)); strings.HasSuffix(name, "Tests") || strings.HasSuffix(name, "Test") || stem == "tests" {
+			return "test" // As in VaultTests.swift, but not Contests.swift.
 		}
 	}
 	return ""
@@ -141,9 +155,18 @@ func hasMarker(content []byte) bool {
 	}
 }
 
+// rubyNames are files of Ruby code that have no ending.
+var rubyNames = map[string]bool{
+	"Rakefile": true, "rakefile": true, "Capfile": true, "Fastfile": true,
+	"Vagrantfile": true, "Guardfile": true, "Thorfile": true, "Dangerfile": true,
+}
+
 // sourceLanguage gives the language whose lexer finds the comments of a file.
 // It is empty for server settings, where # starts a comment.
 func sourceLanguage(name string) string {
+	if rubyNames[path.Base(name)] {
+		return "ruby"
+	}
 	switch strings.ToLower(path.Ext(name)) {
 	case ".js", ".mjs", ".cjs", ".jsx":
 		return "javascript"
@@ -171,9 +194,16 @@ func sourceLanguage(name string) string {
 		return "php"
 	case ".sol":
 		return "solidity"
+	case ".rb", ".rake", ".ru":
+		return "ruby"
+	case ".swift":
+		return "swift"
 	}
 	return ""
 }
+
+// chainLanguage says if a language has a reader of its own, see chainReader.
+func chainLanguage(language string) bool { return language == "ruby" || language == "swift" }
 
 // loneReturns says if a carriage return alone ends a line for the scanner of
 // this language. It does not in Go, in infrastructure files and in settings.
@@ -199,6 +229,10 @@ func commentSpans(ctx context.Context, content []byte, language string, lines []
 		return yamlComments(ctx, content)
 	case "kotlin":
 		kotlinTokens(&parseWork{ctx: ctx}, content, func(start, end int) { spans = append(spans, [2]int{start, end}) })
+	case "ruby":
+		_, spans = rubyTokens(&parseWork{ctx: ctx}, string(content))
+	case "swift":
+		_, spans = swiftTokens(&parseWork{ctx: ctx}, string(content))
 	case "go":
 		var source goscanner.Scanner
 		file := token.NewFileSet().AddFile("", -1, len(content))
@@ -405,6 +439,7 @@ type fileFacts struct {
 	ignore  commentMark // From the ignore file. Without a reason, no line matches.
 	marks   map[int]commentMark
 	lines   func(int) string
+	tests   []lineRange // The parts of a Rust file that only a test has.
 }
 
 func (s *scanner) facts(name string) fileFacts {
@@ -425,6 +460,9 @@ func (p *fileFacts) read(ctx context.Context, content []byte, settings bool, fin
 	}
 	if slices.ContainsFunc(findings, func(item engine.Observation) bool { return item.Line > 0 }) {
 		p.marks = commentMarks(ctx, content, language)
+		if language == "rust" && p.context == "" {
+			p.tests = rustTests(ctx, content)
+		}
 	}
 	p.lines = fileLines(content, loneReturns(language))
 }
@@ -433,6 +471,9 @@ func (p *fileFacts) read(ctx context.Context, content []byte, settings bool, fin
 // whether it is ignored, its match key and a suggested replacement.
 func (p fileFacts) annotate(item *engine.Observation) {
 	item.Context = p.context
+	if item.Context == "" && item.Line > 0 && inParts(p.tests, item.Line) {
+		item.Context = "test"
+	}
 	var mark commentMark
 	if item.Line > 0 {
 		mark = p.marks[item.Line]

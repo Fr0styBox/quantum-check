@@ -10,6 +10,9 @@ Each part stands alone, so open only the one you need. Every option and its defa
 - [Check only some files, or before each commit](#check-only-some-files-or-before-each-commit)
 - [See findings in your editor](#see-findings-in-your-editor)
 - [Check C, C++ and PHP code](#check-c-c-and-php-code)
+- [Check Ruby code](#check-ruby-code)
+- [Check Swift code and apps for iPhone and Mac](#check-swift-code-and-apps-for-iphone-and-mac)
+- [What a library uses when nothing is set](#what-a-library-uses-when-nothing-is-set)
 - [Check code in Vue, Svelte and Blade pages](#check-code-in-vue-svelte-and-blade-pages)
 - [Check Kotlin and Android code](#check-kotlin-and-android-code)
 - [BLS, FROST and other newer methods](#bls-frost-and-other-newer-methods)
@@ -163,7 +166,7 @@ For [pre-commit](https://pre-commit.com), add this to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/cybrsoldier/quantum-check
-    rev: v0.17.0
+    rev: v0.18.0
     hooks:
       - id: quantum-check
 ```
@@ -176,11 +179,64 @@ The folder [editors/vscode](../editors/vscode) has an extension for Visual Studi
 
 ## Check C, C++ and PHP code
 
-A call in C or C++ counts when the file includes a header of its library: OpenSSL, libsodium, mbedTLS, wolfSSL, liboqs, Qt, CommonCrypto on a Mac, or the cryptography calls of Windows. The header can also come from a header of your own project, such as `#include "common.h"`. The tool looks for that file next to the code, in the folders above it, and in their folders `include` and `src`. Calls that start with `mbedtls_` need no header, because no other library has such names. A header that is not there counts for OpenSSL when `openssl` is in its name, such as `"base/openssl_help.h"`. When no header of a library is found, a well known call is shown as `unknown`, and you decide. A macro that is only a key size, a text or the name of a curve, a hash or a method, such as `#define KEY_BITS 2048`, is read [like a constant](#constants-and-later-steps). Other macros are not followed, and code after `#if 0` is left out, also in such a header.
+A call in C or C++ counts when the file includes a header of its library: OpenSSL, libsodium, mbedTLS, wolfSSL, GnuTLS, Nettle, libgcrypt, liboqs, Qt, CommonCrypto on a Mac, or the cryptography calls of Windows. The header can also come from a header of your own project, such as `#include "common.h"`. The tool looks for that file next to the code, in the folders above it, and in their folders `include` and `src`. Calls that start with `mbedtls_` need no header, because no other library has such names. A header that is not there counts for OpenSSL when `openssl` is in its name, such as `"base/openssl_help.h"`. When no header of a library is found, a well known call is shown as `unknown`, and you decide. A macro that is only a key size, a text or the name of a curve, a hash or a method, such as `#define KEY_BITS 2048`, is read [like a constant](#constants-and-later-steps). Other macros are not followed, and code after `#if 0` is left out, also in such a header.
 
-In PHP it reads the `openssl_`, `sodium_`, `hash` and `md5` family of functions, phpseclib 2 and 3, the tokens of `firebase/php-jwt`, the mail of Symfony and the signed addresses of Amazon. A call on a variable, such as `$rsa->sign($text)`, is mostly not read. `openssl_sign` is often `unknown`, because the key decides the method.
+In PHP it reads the `openssl_`, `sodium_`, `hash` and `md5` family of functions, phpseclib 2 and 3, the tokens of `firebase/php-jwt`, the mail of Symfony, the signed addresses of Amazon, and the passwords and encryption of Laravel. A call on a variable, such as `$rsa->sign($text)`, is mostly not read. `openssl_sign` is often `unknown`, because the key decides the method.
 
 It also lists the libraries in `composer.json`, `composer.lock` and `vcpkg.json`.
+
+## Check Ruby code
+
+The tool reads files that end in `.rb`, `.rake` and `.ru`, and files such as `Rakefile`, `Fastfile` and `Vagrantfile`. It knows the OpenSSL and Digest libraries of Ruby, the gems `jwt`, `json-jwt`, `rbnacl`, `bcrypt`, `ed25519`, `scrypt`, `argon2`, `net-ssh` and others, and what Rails adds, such as `has_secure_password`, `ActiveSupport::MessageEncryptor`, `find_signed` and `cookies.encrypted`.
+
+It follows a key or a cipher from the line that makes it to the later steps in the same file, also in an instance variable such as `@key` and in a method that gives it back:
+
+```ruby
+def key
+  @key ||= OpenSSL::PKey::RSA.new(File.read(path))
+end
+
+signature = key.sign("SHA256", text)
+```
+
+When the method comes from outside, as in `OpenSSL::Cipher.new(ENV["CIPHER"])`, the report lists the call under "used, but the method is not clear from the code". That does not change the exit code. Only a key of a kind that nobody can see, as in `OpenSSL::PKey.read(text)`, is `unknown` and counts. What a program puts together while it runs, as with `send(name)`, `eval` or a class that is opened again elsewhere, is not read. The code in `.erb` and `.haml` pages is not read either.
+
+The libraries come from `Gemfile`, `gems.rb`, `.gemspec` files, `Gemfile.lock` and `gems.locked`.
+
+## Check Swift code and apps for iPhone and Mac
+
+The tool reads files that end in `.swift`. It knows CryptoKit and swift-crypto, the keys, signatures and certificates of Apple's Security library, CommonCrypto, CryptoSwift, the libraries for login tokens (JWTKit, Swift-JWT, JOSESwift), swift-sodium, and the TLS settings of `URLSession`, the Network library and SwiftNIO.
+
+It follows a key through constants, properties, `if let`, `guard let` and closures of the same file. The method also comes from the type that you wrote:
+
+```swift
+struct Receipts {
+    let key: P256.Signing.PrivateKey
+
+    func sign(_ text: Data) throws -> Data {
+        try key.signature(for: text).rawRepresentation
+    }
+}
+```
+
+A `SecKey` that comes from outside has no such type. There the method of the call decides, such as `.rsaSignatureMessagePSSSHA256`. When that comes from outside too, the call is `unknown`, and you decide. Objective-C files (`.m` and `.mm`) are read [like C](#check-c-c-and-php-code).
+
+In an `Info.plist` it reads the lowest TLS version that the app allows for a server (`NSExceptionMinimumTLSVersion`), when the file is in the text form.
+
+The libraries come from `Package.swift`, `Package.resolved`, `Podfile`, `Podfile.lock`, `.podspec` files and the files of Carthage. Swift files in the folders `Pods`, `Carthage`, `.build` and `SourcePackages` are copied libraries. They are listed and do not count.
+
+## What a library uses when nothing is set
+
+Some calls name no method, because the library or a setting in another file decides. The report then shows what the library uses when nothing is changed:
+
+| Call | What the report shows |
+| --- | --- |
+| `Hash::make()` and `bcrypt()` in Laravel | bcrypt |
+| `Crypt::encryptString()` in Laravel | AES with 256 bits, in the mode CBC |
+| `cookies.encrypted` in Rails | AES with 256 bits, in the mode GCM |
+| `new TOTP()` of otpauth and `authenticator.verify()` of otplib in JavaScript, `pyotp.TOTP()` in Python, `new TimeBasedOneTimePasswordGenerator()` in Java and `totp.Validate()` in Go, for the codes of a second login step | HMAC with SHA-1 |
+
+A method that the call itself names is read. If your project sets another one in a settings file, trust your setting. Some apps for login codes know only SHA-1, so check yours before you change it. You can [mark the line](#mark-a-finding-you-have-checked) when you have checked it.
 
 ## Check code in Vue, Svelte and Blade pages
 
@@ -252,8 +308,8 @@ Here the report puts the key under weak today, because it has only 1024 bits. It
 
 | What it reads | Where |
 | --- | --- |
-| Sizes, curves, names of hashes and TLS settings in a constant or a variable of the same file, and short lists of them | Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, C, C++ and PHP |
-| Later calls on a key or an object, such as `key.sign()`, `mac.update()` or `aead.Seal()`, also when it is kept in a field such as `self.key` | Go, JavaScript, TypeScript, Python, Java, Kotlin and C#. In Rust without fields |
+| Sizes, curves, names of hashes and TLS settings in a constant or a variable of the same file, and short lists of them | Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, C, C++, PHP, Ruby and Swift |
+| Later calls on a key or an object, such as `key.sign()`, `mac.update()` or `aead.Seal()`, also when it is kept in a field such as `self.key` | Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Ruby and Swift. In Rust without fields |
 | A size or a curve that is set later, such as `maker.initialize(1024)` or `rsa.KeySize = 1024`. It is shown with the call that made the object | Java, Kotlin and C# |
 
 It takes the value of a constant only when it is clear. When the name gets two values, when a function has a parameter of the same name, or when the value comes from another file or from the environment, the report shows the call without a size. A field counts only in its own class. In Java and C# it does not count when other files can set it, as with `public int bits = 4096`, unless it is `final` or `readonly`.
@@ -358,7 +414,7 @@ Not read are the command line tools `aws`, `gcloud` and `az` in scripts, and ser
 
 ## Settings for TLS in code
 
-Code can say which versions of TLS it takes, which key exchange groups and which ciphers. The tool reads this in Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, C, C++ and PHP:
+Code can say which versions of TLS it takes, which key exchange groups and which ciphers. The tool reads this in Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, C, C++, PHP, Ruby and Swift:
 
 | In the code | In the report |
 | --- | --- |
@@ -413,11 +469,11 @@ A blockchain decides which signatures it can check, so a contract cannot simply 
 
 ## Languages that are not read
 
-When a folder has source code in a language that this version does not read, such as Swift, Scala or Ruby, the report says so right after the line `Found`:
+When a folder has source code in a language that this version does not read, such as Dart, Scala or Perl, the report says so right after the line `Found`:
 
 ```text
 Found: nothing
-Not read: 12 Swift files and 3 Scala files. This version does not read source code of this kind, so this report says nothing about it.
+Not read: 12 Dart files and 3 Scala files. This version does not read source code of this kind, so this report says nothing about it.
 ```
 
 It is a note and no gap, so the exit code stays the same. In the JSON report it is `coverage.not_read`. Files of a container image are not counted this way.
@@ -594,7 +650,7 @@ A website check needs the network and no folder:
 docker run --rm ghcr.io/cybrsoldier/quantum-check web --authorized example.com
 ```
 
-The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.17.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
+The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.18.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
 
 ## When newer browsers cannot connect
 
@@ -897,13 +953,13 @@ Code 2 comes before code 1. A project with both `unknown` and `at_risk` results 
 Each release has a `SHA256SUMS` file, a list of its parts and a signed record of where it was built. With the [GitHub command line tool](https://cli.github.com):
 
 ```sh
-gh attestation verify quantum-check_0.17.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
+gh attestation verify quantum-check_0.18.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
 ```
 
 For the Docker image:
 
 ```sh
-gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.17.0 --repo cybrsoldier/quantum-check
+gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.18.0 --repo cybrsoldier/quantum-check
 ```
 
 The Mac download is not registered with Apple yet, so macOS may warn you the first time. Homebrew builds the tool on your own computer, which avoids that.
