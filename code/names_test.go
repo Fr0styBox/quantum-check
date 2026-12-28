@@ -62,7 +62,7 @@ func TestLoginTokensInScripts(t *testing.T) {
 			[]string{"2 ECC P-256 signature", "3 RSA signature", "3 RSA signature"}},
 		{"import", "import jwt from 'jsonwebtoken';\njwt.sign(p, key, { algorithm: \"EdDSA\" });\n", []string{"2 ECC signature"}},
 		{"options apart", jwt + "const options = { algorithm: 'RS512', expiresIn: '1h' };\njwt.sign(p, key, options);\n", []string{"2 RSA signature", "3 signature"}},
-		{"a constant", jwt + "const ALGORITHM = 'ES384';\njwt.sign(p, key, { algorithm: ALGORITHM });\n", []string{"2 ECC P-384 signature"}},
+		{"a constant", jwt + "const ALGORITHM = 'ES384';\njwt.sign(p, key, { algorithm: ALGORITHM });\n", []string{"2 ECC P-384 signature", "3 named ECC P-384 signature"}},
 		{"jose", "import { SignJWT, generateKeyPair, importPKCS8, jwtVerify } from 'jose';\nawait generateKeyPair('ES512');\nconst key = await importPKCS8(pem, 'RS256');\nawait new SignJWT(p).setProtectedHeader({ alg: 'RS256' }).sign(key);\nawait jwtVerify(t, key, { algorithms: ['ML-DSA-65'] });\n",
 			[]string{"2 ECC P-521 key_generation", "3 RSA key_loading", "4 RSA signature", "5 ML-DSA 65 signature"}},
 		{"a secret key is only named", jwt + "jwt.sign(p, secret, { algorithm: 'HS256' });\n", []string{"2 named HMAC-SHA-256 mac"}},
@@ -86,6 +86,7 @@ func TestWebCrypto(t *testing.T) {
 		{"old hash", "crypto.subtle.digest('SHA-1', data);\ncrypto.subtle.digest('SHA-256', data);\n", []string{"1 SHA-1 unknown", "2 SHA-256 hash"}},
 		{"new method", "crypto.subtle.generateKey({ name: 'ML-KEM-768' }, true, ['encapsulateKey']);\n", []string{"1 ML-KEM 768 key_generation"}},
 		{"AES", "crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);\n", []string{"1 AES key_generation"}},
+		{"a constant", "const NAME = 'RSASSA-PKCS1-v1_5';\ncrypto.subtle.sign(NAME, key, data);\ncrypto.subtle.sign(other, key, data);\n", []string{"2 RSA signature", "1 named RSA signature", "3 signature"}},
 		{"another object", "keys.generateKey({ name: 'ECDSA' });\n", nil},
 	}
 	checkNames(t, "a.js", cases)
@@ -113,11 +114,11 @@ func TestLoginTokensInOtherLanguages(t *testing.T) {
 	})
 	checkNames(t, "A.cs", []boundCase{
 		{"Microsoft", "using Microsoft.IdentityModel.Tokens;\nclass A { object a = new SigningCredentials(key, SecurityAlgorithms.RsaSha256);\n object b = new SigningCredentials(key, SecurityAlgorithms.EcdsaSha384);\n object c = new SigningCredentials(key, SecurityAlgorithms.HmacSha256); }\n",
-			[]string{"2 RSA signature", "3 ECC P-384 signature"}},
+			[]string{"2 RSA signature", "3 ECC P-384 signature", "4 HMAC-SHA-256 mac"}},
 	})
 	checkNames(t, "a.go", []boundCase{
 		{"golang-jwt", "package a\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nvar a = jwt.NewWithClaims(jwt.SigningMethodES256, c)\nvar b = jwt.New(jwt.SigningMethodRS256)\nvar d = jwt.New(jwt.SigningMethodHS256)\n",
-			[]string{"5 ECC P-256 signature", "6 RSA signature"}},
+			[]string{"5 ECC P-256 signature", "6 RSA signature", "7 HMAC-SHA-256 mac"}},
 		{"go-jose", "package a\n\nimport jose \"github.com/go-jose/go-jose/v4\"\n\nvar a = jose.SigningKey{Algorithm: jose.PS256, Key: k}\nvar b = jose.Recipient{Algorithm: jose.RSA_OAEP, Key: k}\n",
 			[]string{"5 RSA signature", "6 RSA unknown"}},
 	})
@@ -210,7 +211,7 @@ func TestLongConstantsOfTokens(t *testing.T) {
 	})
 	checkNames(t, "a.cs", []boundCase{{"Microsoft", "using Microsoft.IdentityModel.Tokens;\nvar a = SecurityAlgorithms.RsaSha256Signature;\nvar b = SecurityAlgorithms.EcdsaSha256Signature;\nvar c = SecurityAlgorithms.RsaOAEP;\nvar d = SecurityAlgorithms.HmacSha256Signature;\n" +
 		"var p = new P { ValidAlgorithms = new[] { SecurityAlgorithms.RsaSha256, \"ES256\" } };\n",
-		[]string{"2 RSA signature", "3 ECC P-256 signature", "4 RSA unknown", "6 RSA signature", "6 ECC P-256 signature"}}})
+		[]string{"2 RSA signature", "3 ECC P-256 signature", "4 RSA unknown", "6 RSA signature", "6 ECC P-256 signature", "5 HMAC-SHA-256 mac"}}})
 }
 
 // What is a use, and what only says which values there are.

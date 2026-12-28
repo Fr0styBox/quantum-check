@@ -10,11 +10,14 @@ Each part stands alone, so open only the one you need. Every option and its defa
 - [Check only some files, or before each commit](#check-only-some-files-or-before-each-commit)
 - [See findings in your editor](#see-findings-in-your-editor)
 - [Check C, C++ and PHP code](#check-c-c-and-php-code)
+- [Check code in Vue, Svelte and Blade pages](#check-code-in-vue-svelte-and-blade-pages)
+- [Check Kotlin and Android code](#check-kotlin-and-android-code)
 - [BLS, FROST and other newer methods](#bls-frost-and-other-newer-methods)
 - [Constants and later steps](#constants-and-later-steps)
 - [Functions of your own](#functions-of-your-own)
 - [Keys in AWS, Google Cloud and Azure](#keys-in-aws-google-cloud-and-azure)
 - [Settings for TLS in code](#settings-for-tls-in-code)
+- [Settings of servers](#settings-of-servers)
 - [Check smart contracts and wallets](#check-smart-contracts-and-wallets)
 - [Languages that are not read](#languages-that-are-not-read)
 - [Save an inventory file (CBOM)](#save-an-inventory-file-cbom)
@@ -160,7 +163,7 @@ For [pre-commit](https://pre-commit.com), add this to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/cybrsoldier/quantum-check
-    rev: v0.16.0
+    rev: v0.17.0
     hooks:
       - id: quantum-check
 ```
@@ -173,11 +176,17 @@ The folder [editors/vscode](../editors/vscode) has an extension for Visual Studi
 
 ## Check C, C++ and PHP code
 
-A call in C or C++ counts when the same file includes a header of its library: OpenSSL, libsodium, mbedTLS, wolfSSL, liboqs, CommonCrypto on a Mac, or the cryptography calls of Windows. Calls that start with `mbedtls_` need no header, because no other library has such names. When a file only includes a header of your own project, such as `#include "common.h"`, a well known call is shown as `unknown`, and you decide. A macro that is only a key size, a text or the name of a curve, a hash or a method, such as `#define KEY_BITS 2048`, is read [like a constant](#constants-and-later-steps). Other macros are not followed, and code after `#if 0` is left out.
+A call in C or C++ counts when the file includes a header of its library: OpenSSL, libsodium, mbedTLS, wolfSSL, liboqs, Qt, CommonCrypto on a Mac, or the cryptography calls of Windows. The header can also come from a header of your own project, such as `#include "common.h"`. The tool looks for that file next to the code, in the folders above it, and in their folders `include` and `src`. Calls that start with `mbedtls_` need no header, because no other library has such names. A header that is not there counts for OpenSSL when `openssl` is in its name, such as `"base/openssl_help.h"`. When no header of a library is found, a well known call is shown as `unknown`, and you decide. A macro that is only a key size, a text or the name of a curve, a hash or a method, such as `#define KEY_BITS 2048`, is read [like a constant](#constants-and-later-steps). Other macros are not followed, and code after `#if 0` is left out, also in such a header.
 
-In PHP it reads the `openssl_`, `sodium_`, `hash` and `md5` family of functions, phpseclib 2 and 3, and the tokens of `firebase/php-jwt`. A call on a variable, such as `$rsa->sign($text)`, is not read. `openssl_sign` is often `unknown`, because the key decides the method.
+In PHP it reads the `openssl_`, `sodium_`, `hash` and `md5` family of functions, phpseclib 2 and 3, the tokens of `firebase/php-jwt`, the mail of Symfony and the signed addresses of Amazon. A call on a variable, such as `$rsa->sign($text)`, is mostly not read. `openssl_sign` is often `unknown`, because the key decides the method.
 
 It also lists the libraries in `composer.json`, `composer.lock` and `vcpkg.json`.
+
+## Check code in Vue, Svelte and Blade pages
+
+In a `.vue` or `.svelte` file the tool reads what is between `<script>` and `</script>`, as TypeScript. In a `.blade.php` file of Laravel it reads the PHP between `{{ }}`, `{!! !!}` and `@php`, and in the brackets of a directive such as `@if(...)`. The line in the report is the line in the page.
+
+Code in the HTML part of a Vue or Svelte page is not read, such as `@click="sign()"`, nor are Razor pages and scripts in HTML files.
 
 ## Check Kotlin and Android code
 
@@ -322,7 +331,7 @@ Not followed are constants from another file, a key that one file makes and anot
 
 Some calls can be missing without a note:
 
-- those in notebooks, Vue and Svelte files, Razor pages and scripts in HTML, because these are not read as source code
+- those in notebooks, Razor pages and scripts in HTML, because these are not read as source code
 - those of a framework that gets a whole object and calls its methods by their names, as Fire does in Python
 - those in a file that loads your function by a name that is put together, as with `importlib` or `require(name)`
 
@@ -364,6 +373,26 @@ The newest versions of many libraries choose the post quantum key exchange by th
 The tool shows a setting only when the code has the value itself. A value may also stand in [a constant of the same file](#constants-and-later-steps). It can also come from [the call of a function of your own](#functions-of-your-own). It says nothing when the value comes from another file in another way, from the environment or from the result of a function, or when the code leaves the choice to the library. Code can also change a setting again later, so check the running system. For a server that anybody can reach, `quantum-check web` does that.
 
 If a program needs an old version on purpose, for example to test other servers, [mark the line](#mark-a-finding-you-have-checked).
+
+## Settings of servers
+
+The tool reads the TLS versions, ciphers and key exchange groups that these programs are told to use:
+
+| Program | Files | What it reads |
+| --- | --- | --- |
+| nginx, Apache | `nginx.conf`, `httpd.conf`, `apache2.conf`, `ssl.conf` and other `.conf` files, and the files in `sites-available` and `sites-enabled` | For example `ssl_protocols`, `ssl_ciphers`, `ssl_ecdh_curve`, `SSLProtocol` and `SSLCipherSuite` |
+| HAProxy | `haproxy.cfg` | The `ssl-default-bind-…` and `ssl-default-server-…` settings, and those on a `bind` or `server` line |
+| Caddy | `Caddyfile`, `Caddyfile.…` and `….caddyfile` | `protocols`, `ciphers`, `curves` and `key_type` in a `tls` block or in a snippet for one, `key_type` at the top, and `tls_curves` |
+| lighttpd | `lighttpd.conf` and other `.conf` files | `ssl.openssl.ssl-conf-cmd`, and the older settings such as `ssl.cipher-list` |
+| Traefik | YAML and TOML files with any name | `minVersion`, `cipherSuites` and `curvePreferences` in `tls.options` and `serversTransports`, and the `keyType` of new certificates |
+| Envoy | YAML files with any name | The oldest version, the ciphers and the curves in `tls_params` |
+| Postfix | `main.cf` and `master.cf` | The protocols, ciphers and curves of `smtpd`, `smtp`, `lmtp` and `tlsproxy` |
+| PostgreSQL | `postgresql.conf` | `ssl_min_protocol_version`, and old ciphers in `ssl_ciphers`. The newest version and the groups are not read yet |
+| OpenSSH, OpenSSL | `sshd_config`, `openssl.cnf` | Key exchanges, host keys, ciphers and versions |
+
+Some programs let you name only the versions to leave out. `smtpd_tls_protocols = !SSLv2, !SSLv3` in Postfix leaves TLS 1.0 and 1.1 in, so the report has `legacy TLS` for them. The settings allow these versions. The TLS library on the server can still refuse them.
+
+The tool reads what is in the file. It says nothing about a setting that is not there, because then the program decides, and nothing about a value that comes from another setting. For a server that anybody can reach, `quantum-check web` and `quantum-check mail` show what it does.
 
 ## Check smart contracts and wallets
 
@@ -470,7 +499,7 @@ Write this in a comment on the line, or on its own line just above it:
 key = rsa.generate_private_key(65537, 2048)  # quantum-check: ignore: only signs test data
 ```
 
-The words after the second colon are your reason, and the report shows them. The mark works in the comments of every language the tool reads, in server settings, and in Terraform and Kubernetes files. A mark inside a string does not count.
+The words after the second colon are your reason, and the report shows them. The mark works in the comments of every language the tool reads, in the `{{-- --}}` of Blade, in server settings, and in Terraform and Kubernetes files. A mark inside a string does not count.
 
 A mark can have an end date. After that day (UTC) the finding counts again, and the report says that the mark has ended:
 
@@ -565,7 +594,7 @@ A website check needs the network and no folder:
 docker run --rm ghcr.io/cybrsoldier/quantum-check web --authorized example.com
 ```
 
-The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.16.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
+The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.17.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
 
 ## When newer browsers cannot connect
 
@@ -868,13 +897,13 @@ Code 2 comes before code 1. A project with both `unknown` and `at_risk` results 
 Each release has a `SHA256SUMS` file, a list of its parts and a signed record of where it was built. With the [GitHub command line tool](https://cli.github.com):
 
 ```sh
-gh attestation verify quantum-check_0.16.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
+gh attestation verify quantum-check_0.17.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
 ```
 
 For the Docker image:
 
 ```sh
-gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.16.0 --repo cybrsoldier/quantum-check
+gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.17.0 --repo cybrsoldier/quantum-check
 ```
 
 The Mac download is not registered with Apple yet, so macOS may warn you the first time. Homebrew builds the tool on your own computer, which avoids that.

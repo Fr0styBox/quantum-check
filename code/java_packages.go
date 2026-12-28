@@ -309,7 +309,7 @@ func (s *boundSource) javaNamedAlone(name, end string, attribute bool) bool {
 		return false
 	}
 	switch {
-	case end == "addIdentity" || end == "setKnownHosts": // On a JSch.
+	case end == "addIdentity" || end == "setKnownHosts" || end == "getSession": // On a JSch.
 		return slices.Contains(s.resolve("JSch"), jsch+"JSch")
 	case signalKeyCalls[end].algorithm != "":
 		return s.signal
@@ -333,6 +333,12 @@ func (s *boundSource) javaAloneRules(call sourceCall, end string) ([]sourceRule,
 	switch {
 	case (end == "addIdentity" || end == "setKnownHosts") && slices.Contains(s.resolve("JSch"), jsch+"JSch"):
 		return []sourceRule{byKey(engine.KeyLoading)}, true
+	case end == "getSession":
+		// request.getSession(true) of a web page is something else, and so is
+		// sessions.getSession(request, false).
+		arguments := s.callArguments(call.arguments, true)
+		last := len(arguments) - 1
+		return []sourceRule{listed("SSH", "key_establishment")}, last > 0 && arguments[last].text != "true" && arguments[last].text != "false"
 	case signalKeyCalls[end].algorithm != "" && s.signal:
 		return []sourceRule{signalKeyCalls[end]}, true
 	case end == "get":

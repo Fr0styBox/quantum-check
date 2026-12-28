@@ -117,9 +117,10 @@ type scanner struct {
 	project       *projectIndex    // What the files in other languages call.
 	unindexed     bool             // There was an error in that.
 	crates        *crateModules    // The names that Rust modules give to crates.
+	includes      *cIncludes       // The libraries that the headers of a C project include.
 	inside        []packedFiles    // The packed files that are open, the innermost last.
 	held          int64            // Bytes of packed files that are open in memory.
-	counted       map[string]int64 // Rust files read for their names, by the bytes counted, so no file counts twice.
+	counted       map[string]int64 // Files read for others, such as Rust modules, by the bytes counted, so no file counts twice.
 }
 
 // gradleKotlin is a build script that is a program in Kotlin.
@@ -231,7 +232,7 @@ func (s *scanner) scan(ctx context.Context, options Options, run *engine.Run) er
 		run.Limitations = append(run.Limitations, programLimits...)
 	}
 	run.Limitations = append(run.Limitations,
-		"Selected source patterns in JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, Go, C, C++, PHP and Solidity, selected key and TLS settings in Terraform, Kubernetes and Helm files, and supported text manifests only.",
+		"Selected source patterns in JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, Go, C, C++, PHP and Solidity, selected key and TLS settings in Terraform, Kubernetes, Helm, Traefik and Envoy files, and supported text manifests only.",
 		"Textual source cues and server settings do not establish runtime behavior. Protected key bodies and unreadable formats remain unknown.",
 		"Server settings cover recognized directives in bounded local files. Includes, defaults, conditional behavior and installed cipher availability remain unobserved.",
 		"A site settings file is read past its initial probe only when the prefix contains a supported directive.",
@@ -245,6 +246,7 @@ func (s *scanner) scan(ctx context.Context, options Options, run *engine.Run) er
 	s.java = &javaFollower{types: map[string]*javaType{}, alone: map[string]*javaType{}, loose: map[string]*javaType{}, named: map[string]bool{}, room: followedCalls * options.MaxFindings}
 	s.project = newProjectIndex()
 	s.crates, s.counted = newCrateModules(s.moduleFile), map[string]int64{}
+	s.includes = newCIncludes(ctx, s.moduleFile, s.headerNames)
 	s.today = run.StartedAt.UTC().Format(dateFormat)
 	s.readIgnoreFile()
 	if options.OnlyFiles != nil {
@@ -595,7 +597,7 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 			scan = s.scanScript
 		case ".jsx":
 			scan = boundedSource(s.ctx, "javascript")
-		case ".ts", ".tsx", ".mts", ".cts":
+		case ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte":
 			scan = boundedSource(s.ctx, "typescript")
 		case ".py":
 			scan = boundedSource(s.ctx, "python")
@@ -606,7 +608,7 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 		case ".rs":
 			scan = boundedSource(withRustFile(s.ctx, s.crates, name), "rust")
 		case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".m", ".mm":
-			scan = boundedSource(s.ctx, "c")
+			scan = boundedSource(withCFile(s.ctx, s.includes, name), "c")
 		case ".php":
 			scan = boundedSource(s.ctx, "php")
 		case ".sol":
@@ -614,12 +616,20 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 		case ".go":
 			scan = s.contextParser(scanGoSource)
 		case ".yaml", ".yml":
-			if !s.kubernetesInput(name, entry) {
+			read := s.yamlInput(name, entry)
+			if read == nil {
 				s.run.Coverage.Excluded++
 				return
 			}
-			scan = s.contextParser(scanKubernetesContext(isHelmValues(name)))
-		case ".zip", ".tar", ".tgz", ".gz", ".7z", ".rar", ".lock", ".svelte", ".vue":
+			scan = s.contextParser(read)
+		case ".toml":
+			read := scanProxyTOML(name, s.options.P256)
+			if s.probe == nil && !s.proxyInput(name, s.fileHead(name, entry), read) {
+				s.run.Coverage.Excluded++
+				return
+			}
+			scan = s.contextParser(read)
+		case ".zip", ".tar", ".tgz", ".gz", ".7z", ".rar", ".lock":
 			s.run.Skip(s.locator(name), "source or archive type is outside the selected parser scope")
 		default:
 			s.run.Coverage.Excluded++
@@ -652,7 +662,7 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 	limit := min(s.options.MaxFileBytes, remaining)
 	before := s.readBytes
 	content, reason := s.readFile(name, limit, settings, siteDirectory)
-	if path.Ext(name) == ".rs" {
+	if readAhead(name) {
 		s.counted[name] = s.readBytes - before
 	}
 	if s.ctx.Err() != nil {
@@ -681,7 +691,7 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 	findingsLeft := s.options.MaxFindings - len(s.run.Observations)
 	if settings {
 		var recognized bool
-		observations, overflow, recognized = scanServerSettingsContext(s.ctx, content, findingsLeft, s.options.P256)
+		observations, overflow, recognized = settingsReaderFor(name)(s.ctx, content, findingsLeft, s.options.P256)
 		if s.ctx.Err() != nil && reason == "" {
 			reason = sourceDeadlineGap
 		}
@@ -707,7 +717,7 @@ func (s *scanner) file(name string, entry os.DirEntry) {
 		}
 		var curves []engine.Observation
 		observations, inventory, curves = splitInventory(observations)
-		if reason == notKubernetes {
+		if reason == notKubernetes || reason == notProxy {
 			s.run.Coverage.Selected--
 			s.run.Coverage.Excluded++
 			return
@@ -777,7 +787,8 @@ func (s *scanner) scanScript(content []byte, limit int) ([]engine.Observation, b
 func (s *scanner) withNames(content, values []byte, language string, observations, inventory, curves []engine.Observation, findingsLeft int) (found, listed, named []engine.Observation, overflow bool) {
 	before := slices.Concat(observations, inventory)
 	more := tlsSettings(s.ctx, values, language, before, s.options.MaxFindings)
-	all, names := namedMethods(s.ctx, content, language, observations, s.options.MaxFindings)
+	all, names := namedMethodsAnd(s.ctx, content, values, language, observations, s.options.MaxFindings)
+	names, all = withoutListed(names, inventory), withoutListed(all, inventory)
 	keys, read := cloudKeys(s.ctx, values, language, slices.Concat(before, more, all), s.options.MaxFindings)
 	settings, listedSettings, namedSettings := splitInventory(append(more, keys...))
 	uses, listedNames, _ := splitInventory(all) // The list takes no room from the findings.
@@ -863,6 +874,18 @@ func withoutOpen(inventory, uses []engine.Observation) []engine.Observation {
 	return slices.DeleteFunc(inventory, func(item engine.Observation) bool { return item.Algorithm == "" && seen[use{item.Line, item.Purpose}] })
 }
 
+// withoutListed leaves out what the list has on the same line already. Findings
+// that count stay, and so do the names of old methods such as HMAC-SHA-1,
+// because the list is not in every report.
+func withoutListed(found, inventory []engine.Observation) []engine.Observation {
+	return slices.DeleteFunc(found, func(item engine.Observation) bool {
+		old := strings.HasSuffix(item.Algorithm, "SHA-1") || strings.HasSuffix(item.Algorithm, "MD5")
+		return (item.Kind == engine.Inventory || item.Kind == engine.Named && !old) && item.Algorithm != "" && slices.ContainsFunc(inventory, func(other engine.Observation) bool {
+			return other.Line == item.Line && other.Algorithm == item.Algorithm
+		})
+	})
+}
+
 // withoutSame leaves out a name that a finding on the line says already, or
 // that is there twice.
 func withoutSame(names, found []engine.Observation) []engine.Observation {
@@ -935,7 +958,7 @@ func (s *scanner) readFile(name string, limit int64, settings, siteDirectory boo
 	if protected {
 		return content, protectedSettingsGap
 	}
-	return content, ""
+	return pageCode(s.ctx, name, content), ""
 }
 
 // readWhole reads a file of a known size in one step. io.ReadAll begins with
@@ -946,11 +969,14 @@ func readWhole(input io.Reader, size int64) ([]byte, error) {
 	return content.Bytes(), err
 }
 
+// readAhead says if a file can be read for another one, before its own turn.
+func readAhead(name string) bool { return path.Ext(name) == ".rs" || cHeaderFile(name) }
+
 // moduleFile reads a Rust module file that another file names, as in
-// use super::ring_like::signature;. It counts in the byte budget, and a large
-// file is left out.
+// use super::ring_like::signature;, or a header of C. It counts in the byte
+// budget, and a large file is left out.
 func (s *scanner) moduleFile(name string) ([]byte, bool) {
-	if path.Ext(name) != ".rs" || engine.SensitiveName(name) || s.ctx.Err() != nil || s.ignore.match(s.ctx, name).reason != "" {
+	if !readAhead(name) || engine.SensitiveName(name) || s.ctx.Err() != nil || s.ignore.match(s.ctx, name).reason != "" {
 		return nil, false // A file that the ignore file names is not read for this.
 	}
 	limit := min(s.options.MaxFileBytes, s.options.MaxTotalBytes-s.readBytes, moduleFileBytes)

@@ -118,7 +118,7 @@ Nothing installed yet? The [free website scan](https://cybrsoldier.com/quantum/c
 This is the result for [Pebble Books](examples/pebble-books), a small made up bookshop. The long notes are cut here, so it is easier to read.
 
 ```text
-Quantum Check 0.16.0 · code
+Quantum Check 0.17.0 · code
 Coverage: 4 checked / 4 selected · 8 entries visited · 0 excluded
 Found: 3 used in code · 3 in files and settings · 1 for the inventory
 
@@ -176,7 +176,7 @@ There are guides for nginx, Apache, OpenSSH, Go, Java, Kotlin, Node.js, Python, 
 **With an AI coding tool.** Our skill teaches it to check your project, explain the list, and change one thing at a time. It tells the tool to ask you before each change, to run your tests and to push nothing. In Claude Code:
 
 ```sh
-claude plugin marketplace add cybrsoldier/quantum-check#v0.16.0 --sparse .claude-plugin skills
+claude plugin marketplace add cybrsoldier/quantum-check#v0.17.0 --sparse .claude-plugin skills
 claude plugin install quantum-check@quantum-check
 ```
 
@@ -186,15 +186,15 @@ Then ask: *"Check this project for old cryptography."* [Other tools, and how we 
 
 | Language | How it is read | Guides for changes |
 | --- | --- | --- |
-| JavaScript and TypeScript | Node.js, Web Crypto, login tokens (JWT), `@noble/curves`, `hash-wasm` and other common packages, also for wallets | `node` |
+| JavaScript and TypeScript | Node.js, Web Crypto, login tokens (JWT), `@noble/curves`, `hash-wasm` and other common packages, also for wallets. The scripts in Vue and Svelte pages too | `node` |
 | Python | `cryptography`, `hashlib`, PyCryptodome, login tokens, `argon2`, `paramiko`, `py_ecc` and others | `python` |
 | Java | The cryptography of Java, Bouncy Castle, Tink, libsignal and JSch | `java` |
 | Kotlin | The same as in Java, what Android adds, such as its Keystore, OkHttp and Conscrypt, and cryptography-kotlin | `kotlin` |
 | Go | The standard library, `golang.org/x/crypto`, CIRCL, gnark-crypto and others | `go` |
-| C# | .NET, ASP.NET Core data protection, Bouncy Castle, the login tokens of Microsoft, jose-jwt and SSH.NET | `csharp` |
+| C# | .NET, ASP.NET Core data protection, Bouncy Castle, the login tokens of Microsoft, jose-jwt and SSH.NET, and the functions of Windows | `csharp` |
 | Rust | RustCrypto, ring, aws-lc-rs, OpenSSL, sodiumoxide, `blst` and others | `rust` |
-| C and C++ | OpenSSL, libsodium, mbedTLS, wolfSSL, GnuTLS, libgcrypt, liboqs, and the calls of Windows and Mac | `c` |
-| PHP | OpenSSL, sodium, phpseclib and login tokens | `php` |
+| C and C++ | OpenSSL, libsodium, mbedTLS, wolfSSL, GnuTLS, libgcrypt, liboqs, Qt, and the calls of Windows and Mac | `c` |
+| PHP | OpenSSL, sodium, phpseclib, login tokens and the mail of Symfony. The code in Blade pages of Laravel too | `php` |
 | Solidity | Signature checks in contracts, OpenZeppelin and Solady | |
 
 The guides `old-hashes`, `small-keys` and `signatures` help in every language. When a folder has a language that is not read yet, such as Swift or Ruby, the report says so.
@@ -210,7 +210,7 @@ The guides `old-hashes`, `small-keys` and `signatures` help in every language. W
 | **Constants and later steps** | A key size or a method in a constant of the same file, and later calls on a key or an object, such as `key.sign()`. [How it works](docs/using.md#constants-and-later-steps) |
 | **Functions of your own** | A size or a method that your code gives to its own function in another file. In Go, JavaScript, TypeScript, Python and C# the report has one finding, with the calls that lead to it. In Java and Kotlin each such call is a finding of its own. [How it works](docs/using.md#functions-of-your-own) |
 | **Keys in a cloud, in code** | Calls that make or use a key in AWS KMS, Google Cloud KMS or Azure Key Vault, in all languages above except Solidity. [How it works](docs/using.md#keys-in-aws-google-cloud-and-azure) |
-| **Server settings** | Web, SSH, database and OpenSSL settings, such as `nginx.conf`, Apache files, `haproxy.cfg`, `sshd_config` and `postgresql.conf`. It also sees when a post quantum key exchange is set |
+| **Server settings** | Settings of nginx, Apache, HAProxy, Caddy, lighttpd, Traefik, Envoy, Postfix, PostgreSQL, OpenSSH and OpenSSL. It also sees when a post quantum key exchange is set. [Which files](docs/using.md#settings-of-servers) |
 | **Cloud and Kubernetes** | Keys and TLS settings in Terraform, Kubernetes and Helm files. A value that comes from a variable is `unknown` |
 | **Container images** | The files inside an image that you saved with `docker save`. Nothing in it is run |
 | **Compiled programs** | The calls to known libraries in `.jar`, `.war` and `.class` files, .NET libraries and programs, and Go programs. For programs in C, C++ and Rust, the functions they take from OpenSSL and others, and the libraries they hold. Nothing is run |
@@ -309,7 +309,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cybrsoldier/quantum-check@v0.16.0
+      - uses: cybrsoldier/quantum-check@v0.17.0
 ```
 
 The report is on the page of the run, and up to 10 findings are shown as warnings beside the code. It does not stop anyone unless you ask for that. It can also show only what a pull request adds, or write one comment with what is new and what is gone. [All settings of the GitHub Action](docs/github-action.md)

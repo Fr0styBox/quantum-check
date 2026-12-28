@@ -14,42 +14,42 @@ Add `-list` to see each place that was missed and each wrong report.
 
 | Kind | Places | Right | Place only | Missed | Size right |
 | --- | --- | --- | --- | --- | --- |
-| Calls of a library | 306 | 251 (82%) | 21 | 34 | 53 of 76 |
+| Calls of a library | 306 | 254 (83%) | 21 | 31 | 53 of 76 |
 | Later steps with an object | 164 | 73 (45%) | 5 | 86 | 26 of 44 |
-| Settings | 166 | 91 (55%) | 0 | 75 | 69 of 72 |
+| Settings | 166 | 95 (57%) | 0 | 71 | 72 of 75 |
 | Methods that are only named | 27 | 5 (19%) | 0 | 22 | 1 of 1 |
 | Libraries in dependency files | 47 | 34 (72%) | 0 | 13 | none |
 | Certificates and public keys | 23 | 14 (61%) | 0 | 9 | 12 of 12 |
-| All | 733 | 468 (64%) | 26 | 239 | 161 of 205 |
+| All | 733 | 475 (65%) | 26 | 232 | 164 of 208 |
 
 Wrong names: 1. False alarms: 0.
 
 | Folder | Places | Right | Place only | Missed | Size right | Wrong names | False alarms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| C and C++ | 54 | 35 (65%) | 1 | 18 | 13 of 14 | 0 | 0 |
-| C# | 65 | 36 (55%) | 1 | 28 | 11 of 13 | 0 | 0 |
+| C and C++ | 54 | 36 (67%) | 1 | 17 | 13 of 14 | 0 | 0 |
+| C# | 65 | 37 (57%) | 1 | 27 | 11 of 13 | 0 | 0 |
 | Go | 69 | 45 (65%) | 5 | 19 | 10 of 12 | 0 | 0 |
 | Java | 84 | 60 (71%) | 7 | 17 | 20 of 32 | 0 | 0 |
 | JavaScript and TypeScript | 84 | 64 (76%) | 4 | 16 | 26 of 31 | 0 | 0 |
 | Kotlin | 80 | 51 (64%) | 3 | 26 | 17 of 25 | 0 | 0 |
 | Certificates and public keys | 19 | 14 (74%) | 0 | 5 | 12 of 12 | 0 | 0 |
 | PHP | 42 | 31 (74%) | 2 | 9 | 9 of 9 | 0 | 0 |
-| Python | 74 | 52 (70%) | 3 | 19 | 11 of 19 | 1 | 0 |
+| Python | 74 | 54 (73%) | 3 | 17 | 11 of 19 | 1 | 0 |
 | Rust | 54 | 38 (70%) | 0 | 16 | 16 of 19 | 0 | 0 |
-| Settings and dependency files | 108 | 42 (39%) | 0 | 66 | 16 of 19 | 0 | 0 |
-| All | 733 | 468 (64%) | 26 | 239 | 161 of 205 | 1 | 0 |
+| Settings and dependency files | 108 | 45 (42%) | 0 | 63 | 19 of 22 | 0 | 0 |
+| All | 733 | 475 (65%) | 26 | 232 | 164 of 208 | 1 | 0 |
 
 This is what the inventory of Quantum Check has (`--cbom`). Compare other tools with these lines, because they are measured the same way:
 
 | Kind | Places | Right | Place only | Missed | Size right |
 | --- | --- | --- | --- | --- | --- |
-| Calls of a library | 306 | 229 (75%) | 2 | 75 | 52 of 75 |
+| Calls of a library | 306 | 230 (75%) | 2 | 74 | 52 of 75 |
 | Later steps with an object | 164 | 69 (42%) | 3 | 92 | 25 of 43 |
-| Settings | 166 | 81 (49%) | 0 | 85 | 61 of 64 |
+| Settings | 166 | 85 (51%) | 0 | 81 | 64 of 67 |
 | Methods that are only named | 27 | 1 (4%) | 0 | 26 | none |
 | Libraries in dependency files | 47 | 34 (72%) | 0 | 13 | none |
 | Certificates and public keys | 23 | 6 (26%) | 0 | 17 | 0 of 4 |
-| All | 733 | 420 (57%) | 5 | 308 | 138 of 186 |
+| All | 733 | 425 (58%) | 5 | 303 | 141 of 189 |
 
 Wrong names: 1. False alarms: 0.
 
