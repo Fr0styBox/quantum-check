@@ -1,13 +1,13 @@
 {
-    "version": "0.18.0",
+    "version": "0.19.0",
     "description": "Find cryptography that a large quantum computer could break",
     "homepage": "https://github.com/cybrsoldier/quantum-check",
     "license": "Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/cybrsoldier/quantum-check/releases/download/v0.18.0/quantum-check_0.18.0_windows_amd64.zip",
-            "hash": "38cd7fc325a6676f696276df69643561954c9ad5fb2575bd7bf93bdc0d114705",
-            "extract_dir": "quantum-check_0.18.0_windows_amd64"
+            "url": "https://github.com/cybrsoldier/quantum-check/releases/download/v0.19.0/quantum-check_0.19.0_windows_amd64.zip",
+            "hash": "0d825557737bd27b2d7019b4728d354fb1d9185933315c85bc2b981a914f0199",
+            "extract_dir": "quantum-check_0.19.0_windows_amd64"
         }
     },
     "bin": "quantum-check.exe",
