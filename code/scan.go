@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -123,6 +124,7 @@ type scanner struct {
 	cloud         map[calledKey]bool // The methods that cloudKeys found in the last text.
 	probe         *bool              // Only says if a file would be read.
 	unread        map[string]int     // Files in languages that no reader knows.
+	unreadMarks   map[string]bool    // Places of ignore marks with a date that cannot be read.
 	system        systemNotes
 	secret        string            // The folder with a sensitive name that is open. Only source code in it is read.
 	secretLeft    bool              // Something in it was left out.
@@ -314,6 +316,7 @@ func (s *scanner) scan(ctx context.Context, options Options, run *engine.Run) er
 	}
 	run.Limitations = append(run.Limitations, s.shared.notes()...)
 	if s.namesLeft != 0 {
+		run.ListsLeft = true
 		run.Limitations = append(run.Limitations, fmt.Sprintf("%d methods that are only named were left out, because the observations budget was reached. Set it with --max-findings.", s.namesLeft))
 	}
 	// What is there for the inventory only comes last, so it takes no room from
@@ -323,18 +326,33 @@ func (s *scanner) scan(ctx context.Context, options Options, run *engine.Run) er
 		run.Add(item)
 	}
 	if s.inventoryLeft || len(s.inventory) > room {
+		run.ListsLeft = true
 		run.Limitations = append(run.Limitations, "Some methods that are listed for the inventory only were left out, because the observations budget was reached. Set it with --max-findings.")
 	}
-	unread := 0
 	for _, item := range run.Observations {
-		if item.IgnoredBy == "comment" && strings.HasSuffix(item.IgnoreReason, unreadDate) {
-			unread++
+		if item.IgnoreProblem != "" && !strings.Contains(item.IgnoreProblem, IgnoreFile) {
+			s.unreadMark(item.Locator, item.Line)
 		}
 	}
-	if unread != 0 {
-		run.Limitations = append(run.Limitations, fmt.Sprintf("%d findings are ignored without an end, because the date in the comment could not be read. Write it as 2027-06-30.", unread))
+	if count := len(run.Coverage.PartOnly); count != 0 {
+		run.Limitations = append(run.Limitations, fmt.Sprintf("Long files in folders for sites that were left out, because the part that was read shows no setting: %d. Read more of them with --max-site-probe-bytes.", count))
+	}
+	if marks := slices.Sorted(maps.Keys(s.unreadMarks)); len(marks) != 0 {
+		more := ""
+		if left := len(marks) - ignoreNotes; left > 0 {
+			marks, more = marks[:ignoreNotes], fmt.Sprintf(" and %d more", left)
+		}
+		run.Limitations = append(run.Limitations, "An ignore mark does not hold and the finding counts, because the date in the comment could not be read: "+strings.Join(marks, ", ")+more+". Write it as 2027-06-30.")
 	}
 	return nil
+}
+
+// unreadMark keeps the place of a comment with a date that cannot be read.
+func (s *scanner) unreadMark(locator string, line int) {
+	if s.unreadMarks == nil {
+		s.unreadMarks = map[string]bool{}
+	}
+	s.unreadMarks[fmt.Sprintf("%s:%d", locator, line)] = true
 }
 
 // readIgnoreFile reads the ignore file at the top of the folder, if there is
@@ -449,10 +467,8 @@ func (s *scanner) directory(relative string, depth int) {
 		}
 		name := path.Join(relative, entry.Name())
 		switch {
-		case entry.Type()&fs.ModeSymlink != 0 && s.secret == "":
-			s.run.Skip(s.locator(name), "symbolic link skipped")
 		case entry.Type()&fs.ModeSymlink != 0:
-			s.secretLeft = true
+			s.run.Skip(engine.Locator(name, s.options.ShowPaths && s.secret == ""), "symbolic link skipped")
 		case entry.IsDir() && (entry.Name() == ".git" || entry.Name() == "node_modules"):
 			s.run.Coverage.Excluded++
 		case s.sensitive(name, entry):
@@ -731,6 +747,9 @@ func (s *scanner) oneFile(name string, entry os.DirEntry) {
 	if reason == nonTextSiteSettingsScope || reason == unrecognizedSiteSettingsScope {
 		s.run.Coverage.Selected--
 		s.run.Coverage.Excluded++
+		if reason == unrecognizedSiteSettingsScope {
+			s.run.Coverage.PartOnly = append(s.run.Coverage.PartOnly, locator)
+		}
 		return
 	}
 	if reason != "" && reason != protectedSettingsGap {

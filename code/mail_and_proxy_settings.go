@@ -219,7 +219,7 @@ func postfixProtocols(work *parseWork, value string) []serverFinding {
 			found = append(found, version.finding(version.name+reason))
 		}
 	}
-	return found
+	return withNewTLS(found, named&^out&tls13 != 0)
 }
 
 // postfixVersion reads TLSv1.2 and its number, 0303.
@@ -396,6 +396,15 @@ func (f *settingsFound) caddy(block, name string, values []string, line int) {
 	case name == "protocols" && (block == "tls" || snippet && strings.HasPrefix(first, "tls")): // In servers they are h1 and h2.
 		if found = unknownTLS(configuredElsewhere); !elsewhere {
 			found = minimumTLS(first)
+			if len(values) > 1 { // The newest one.
+				switch newest := newestTLS(values[1]); {
+				case len(newest) == 0 || newest[0].version == found[0].version && !found[0].listed:
+				case found[0].algorithm == "TLS":
+					found = newest
+				default:
+					found = append(found, newest...)
+				}
+			}
 		}
 	case name == "ciphers" && tls:
 		found = fromDirective(&f.work, "ssl_ciphers", list)
@@ -449,7 +458,7 @@ func lighttpdPair(work *parseWork, name, value string) []serverFinding {
 	switch strings.ToLower(name) {
 	case "protocol":
 		var found []serverFinding
-		for _, one := range protocolFindings(work, value, true) {
+		for _, one := range protocolFindings(work, value, true, false) {
 			if one.reason == apacheImplicitSSLv2Reason {
 				continue // OpenSSL has none any more.
 			}
@@ -458,7 +467,7 @@ func lighttpdPair(work *parseWork, name, value string) []serverFinding {
 		}
 		return found
 	case "minprotocol", "maxprotocol":
-		return protocolFindings(work, value, false)
+		return protocolFindings(work, value, false, strings.EqualFold(name, "minprotocol"))
 	case "cipherstring", "ciphersuites":
 		return cipherFindings(openSSLRisks(work, value))
 	case "groups", "curves":

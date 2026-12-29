@@ -25,7 +25,7 @@ import (
 const (
 	skillFile = "skills/quantum-check/SKILL.md"
 	skillList = ".claude-plugin/marketplace.json"
-	skillSum  = "94beb5d3d20fa32ad955bb0c83b7bacbe30e70be93744a2c41ae487e0c75f4a9"
+	skillSum  = "f94798dc80cfb9298aed548ddb973ccca8573cfbe9f0f8aa00fb3d6c5b10ceb2"
 )
 
 // The list that a tool reads, with the version of this program.
@@ -53,9 +53,10 @@ const skillListText = `{
 var skillCommands = []string{
 	"quantum-check code --show-paths --format json . > REPORTS/before.json",
 	"quantum-check code --show-paths .",
+	"quantum-check plan REPORTS/before.json",
 	"quantum-check fix --for-ai nginx",
 	"quantum-check code --show-paths --format json . > REPORTS/after.json",
-	"quantum-check diff REPORTS/before.json REPORTS/after.json",
+	"quantum-check diff --tasks REPORTS/before.json REPORTS/after.json",
 }
 
 // skillText reads a file as git has it. On Windows git can write each line end

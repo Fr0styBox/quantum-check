@@ -42,7 +42,37 @@ func scanServerSettingsContext(ctx context.Context, raw []byte, limit int, p256 
 	var items []engine.Observation
 	var recognized bool
 	var command lighttpdCommand
+	read := func(directive string, line int) (full bool) {
+		finding, known := command.read(&work, directive)
+		if !known {
+			finding, known = serverDirective(&work, directive)
+		}
+		recognized = recognized || known
+		var guide string
+		if len(finding) != 0 {
+			guide = settingsOf(directive) // Once, because a long line can have many findings.
+		}
+		for _, f := range finding {
+			if len(items) >= limit {
+				return true
+			}
+			purpose := f.purpose
+			if purpose == "" {
+				purpose = "protocol_configuration"
+			}
+			reason := f.reason
+			if reason != apacheImplicitSSLv2Reason && reason != engine.HybridSettingReason {
+				reason += "; build support, effective policy and runtime use remain unobserved"
+			}
+			items = append(items, engine.Observation{Source: "server_settings", Kind: configuredKind(f.listed), Confidence: "CONFIRMED",
+				Purpose: purpose, Algorithm: f.algorithm, ProtocolVersion: f.version, Result: f.result, Line: line,
+				Reason: reason, Fix: guide, Parameter: f.parameter, Bits: f.bits})
+		}
+		return false
+	}
 	lineNumber := 0
+	var open strings.Builder // A list of versions for NGINX that can go on in the next line.
+	openLine := 0
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		if ctx.Err() != nil {
 			break
@@ -51,41 +81,59 @@ func scanServerSettingsContext(ctx context.Context, raw []byte, limit int, p256 
 		if lineNumber == 1 {
 			line = strings.TrimPrefix(line, settingsBOM)
 		}
-		for directive := range settingsDirectives(&work, line) {
-			finding, known := command.read(&work, directive)
-			if !known {
-				finding, known = serverDirective(&work, directive)
-			}
-			recognized = recognized || known
-			var guide string
-			if len(finding) != 0 {
-				guide = settingsOf(directive) // Once, because a long line can have many findings.
-			}
-			for _, f := range finding {
-				if len(items) >= limit {
+		for directive, ended := range settingsDirectives(&work, line) {
+			at := lineNumber
+			if openLine != 0 {
+				first := wordAtStart(directive)
+				if first == "" || protocolOption(strings.Trim(first, "\"'"), false) != 0 {
+					open.WriteByte(' ')
+					open.WriteString(directive)
+					if !ended {
+						continue
+					}
+					directive, at = open.String(), openLine
+				} else if read(open.String(), openLine) {
 					return items, true, recognized
 				}
-				purpose := f.purpose
-				if purpose == "" {
-					purpose = "protocol_configuration"
-				}
-				reason := f.reason
-				if reason != apacheImplicitSSLv2Reason && reason != engine.HybridSettingReason {
-					reason += "; build support, effective policy and runtime use remain unobserved"
-				}
-				items = append(items, engine.Observation{Source: "server_settings", Kind: "CONFIGURED", Confidence: "CONFIRMED",
-					Purpose: purpose, Algorithm: f.algorithm, ProtocolVersion: f.version, Result: f.result, Line: lineNumber,
-					Reason: reason, Fix: guide, Parameter: f.parameter, Bits: f.bits})
+				openLine = 0
+			}
+			if !ended && strings.EqualFold(wordAtStart(directive), "ssl_protocols") {
+				open.Reset() // NGINX ends it with a semicolon and not with the line.
+				open.WriteString(directive)
+				openLine = lineNumber
+				continue
+			}
+			if read(directive, at) {
+				return items, true, recognized
 			}
 		}
+	}
+	if openLine != 0 && read(open.String(), openLine) {
+		return items, true, recognized
 	}
 	return items, false, recognized
 }
 
+func wordAtStart(text string) string {
+	text = strings.TrimSpace(text)
+	if end := strings.IndexAny(text, " \t\r"); end >= 0 {
+		return text[:end]
+	}
+	return text
+}
+
+func configuredKind(listed bool) string {
+	if listed {
+		return engine.Inventory
+	}
+	return "CONFIGURED"
+}
+
 // NGINX can put more than one directive on a line. Split only at unquoted
-// delimiters; quoted values and comments cannot introduce a directive.
-func settingsDirectives(work *parseWork, line string) func(func(string) bool) {
-	return func(yield func(string) bool) {
+// delimiters; quoted values and comments cannot introduce a directive. The
+// second value says if such a delimiter ended it.
+func settingsDirectives(work *parseWork, line string) func(func(string, bool) bool) {
+	return func(yield func(string, bool) bool) {
 		if strings.HasPrefix(strings.TrimSpace(line), ";") {
 			return
 		}
@@ -108,17 +156,17 @@ func settingsDirectives(work *parseWork, line string) func(func(string) bool) {
 			case r == '"' || r == '\'':
 				quote = r
 			case r == '#':
-				yield(line[start:i])
+				yield(line[start:i], false)
 				return
 			case r == ';' || r == '{' || r == '}':
-				if !yield(line[start:i]) {
+				if !yield(line[start:i], true) {
 					return
 				}
 				start = i + 1
 			}
 		}
 		if quote == 0 {
-			yield(line[start:])
+			yield(line[start:], false)
 		}
 	}
 }
@@ -131,7 +179,7 @@ func settingsOf(directive string) string {
 		// PostgreSQL, which has no guide yet, can have an equals sign after the
 		// name. NGINX has none.
 		name := key[:max(strings.IndexAny(key, " \t\r="), 0)]
-		if name == "ssl_min_protocol_version" || name == "ssl_min_protocol" || strings.HasPrefix(strings.TrimLeft(key[len(name):], " \t\r"), "=") {
+		if name == "ssl_min_protocol_version" || name == "ssl_max_protocol_version" || name == "ssl_min_protocol" || strings.HasPrefix(strings.TrimLeft(key[len(name):], " \t\r"), "=") {
 			return ""
 		}
 		return "nginx"
@@ -156,6 +204,7 @@ type serverFinding struct {
 	version   string
 	parameter string
 	bits      int
+	listed    bool // It is only for the inventory.
 }
 
 // p256Setting is a list that names P-256. Only quantum-check p256 asks for it.
@@ -173,9 +222,11 @@ func serverDirective(work *parseWork, directive string) ([]serverFinding, bool) 
 	value := strings.TrimLeft(directive[end:], " \t\r=")
 	switch key {
 	case "sslprotocol":
-		return protocolFindings(work, value, true), true
-	case "ssl_protocols", "minprotocol", "maxprotocol", "ssl_min_protocol_version", "ssl_min_protocol", "tls-protocols", "tls_version", "tls-version": // MySQL takes both.
-		return protocolFindings(work, value, false), true
+		return protocolFindings(work, value, true, false), true
+	case "ssl_protocols", "maxprotocol", "ssl_max_protocol_version", "tls-protocols", "tls_version", "tls-version": // MySQL takes both.
+		return protocolFindings(work, value, false, false), true
+	case "minprotocol", "ssl_min_protocol_version", "ssl_min_protocol":
+		return protocolFindings(work, value, false, true), true
 	case "ssl_ciphers", "sslciphersuite", "cipherstring", "ciphersuites", "ssl-default-bind-ciphers", "ssl-default-server-ciphers":
 		return cipherFindings(openSSLRisks(work, value)), true
 	case "kexalgorithms", "hostkeyalgorithms", "pubkeyacceptedalgorithms", "pubkeyacceptedkeytypes", "hostbasedacceptedalgorithms", "casignaturealgorithms":
@@ -192,7 +243,7 @@ func serverDirective(work *parseWork, directive string) ([]serverFinding, bool) 
 		if !strings.EqualFold(lighttpdText(value), "enable") {
 			return nil, true
 		}
-		return protocolFindings(work, strings.TrimPrefix(key, "ssl.use-"), false), true
+		return protocolFindings(work, strings.TrimPrefix(key, "ssl.use-"), false, false), true
 	case "ssl.ec-curve":
 		return groupFindings(work, value), true
 	case "ssl_ecdh_curve", "groups", "curves", "sslopensslconfcmd":
@@ -207,21 +258,40 @@ func serverDirective(work *parseWork, directive string) ([]serverFinding, bool) 
 // haproxyFindings reads the TLS settings of an HAProxy line. They can stand
 // anywhere in it, each with its value in the next word.
 func haproxyFindings(work *parseWork, value string) []serverFinding {
-	var found []serverFinding
+	var found, newest []serverFinding
 	setting := ""
+	var without, limits bool
 	for word := range strings.FieldsSeq(value) {
 		if !work.more() {
 			break
 		}
+		switch word {
+		case "no-tlsv13":
+			without = true
+		case "force-tlsv12":
+			newest = protocolFindings(work, "TLSv1.2", false, false)
+		case "ssl-min-ver", "ssl-max-ver":
+			limits = true
+		}
 		switch setting {
 		case "ssl-min-ver":
-			found = append(found, protocolFindings(work, word, false)...)
+			found = append(found, protocolFindings(work, word, false, true)...)
+		case "ssl-max-ver":
+			newest = protocolFindings(work, word, false, false)
 		case "ciphers":
 			found = append(found, cipherFindings(openSSLRisks(work, word))...)
 		}
 		setting = word
 	}
-	return found
+	if without && !limits { // HAProxy passes over this word beside one of the two others.
+		newest = protocolFindings(work, "TLSv1.2", false, false)
+	}
+	if len(newest) == 0 || newest[0].version == "1.3" {
+		return found
+	}
+	// The oldest version says less now, because TLS 1.3 is out.
+	found = slices.DeleteFunc(found, func(f serverFinding) bool { return f.algorithm == "TLS" || f.version == newest[0].version })
+	return append(found, newest...)
 }
 
 func settingValues(work *parseWork, value string) func(func(string) bool) {
@@ -281,7 +351,9 @@ func protocolOption(option string, apache bool) protocols {
 	return 0
 }
 
-func protocolFindings(work *parseWork, value string, apache bool) []serverFinding {
+// protocolFindings gives the versions that a setting names. When it names the
+// oldest one, every newer one is allowed too.
+func protocolFindings(work *parseWork, value string, apache, oldest bool) []serverFinding {
 	var wanted, byAll protocols
 	for item := range settingValues(work, value) {
 		name, remove := strings.CutPrefix(item, "-")
@@ -314,6 +386,23 @@ func protocolFindings(work *parseWork, value string, apache bool) []serverFindin
 			}
 		}
 		found = append(found, one)
+	}
+	return withNewTLS(found, oldest || wanted&tls13 != 0)
+}
+
+// withNewTLS judges TLS 1.2 and TLS 1.3. When TLS 1.3 is allowed, they are only
+// there for the inventory: nobody has to answer a question about a good
+// setting. TLS 1.2 alone keeps the post quantum key exchange out.
+func withNewTLS(found []serverFinding, newest bool) []serverFinding {
+	for i := range found {
+		if found[i].algorithm != "TLS" {
+			continue
+		}
+		if newest {
+			found[i].listed = true
+		} else {
+			found[i].reason = engine.NoTLS13
+		}
 	}
 	return found
 }

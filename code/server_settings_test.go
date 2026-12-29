@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestServerSettingsDirectiveInterpretation(t *testing.T) {
 			items, overflow, _ := scanServerSettings([]byte("# fixture\n"+tc.body+"\n"), 50)
 			var atRisk, uncertain []string
 			for _, item := range items {
-				if item.Line != 2 || item.Source != "server_settings" || item.Kind != "CONFIGURED" ||
+				if item.Line != 2 || item.Source != "server_settings" || item.Kind != map[bool]string{false: "CONFIGURED", true: engine.Inventory}[item.Algorithm == "TLS" && !strings.HasPrefix(item.Reason, engine.NoTLS13)] ||
 					(!strings.Contains(item.Reason, "runtime use remain unobserved") && item.Reason != apacheImplicitSSLv2Reason) {
 					t.Fatalf("wrong configured evidence: %+v", item)
 				}
@@ -320,6 +321,22 @@ func TestLongSettingsLineIsReadOnce(t *testing.T) {
 	}
 }
 
+// A list of NGINX can go over many lines. Joining them again for each line would
+// take gigabytes here.
+func TestLongListOverManyLinesIsReadOnce(t *testing.T) {
+	text := []byte("ssl_protocols TLSv1.1\n" + strings.Repeat("TLSv1.2\n", 20000) + ";\nssl_ciphers RC4-SHA;\n")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	found, overflow, _ := scanServerSettings(text, 100000)
+	runtime.ReadMemStats(&after)
+	if overflow || len(found) == 0 || found[0].Line != 1 || found[len(found)-1].Line != 20003 {
+		t.Fatalf("%d findings, overflow %t", len(found), overflow)
+	}
+	if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 100 {
+		t.Errorf("%d MB for a list of %d bytes", used, len(text))
+	}
+}
+
 func TestSettingsReaderKeepsOnlyUnprotectedPrefix(t *testing.T) {
 	const before = "ssl_protocols TLSv1.3;\r\n"
 	const payload = "SYNTHETIC-CANARY\r\nssl_protocols SSLv3;\r\n"
@@ -420,5 +437,71 @@ func TestExtraConfigurationCandidateUsesReadAndFindingBudgets(t *testing.T) {
 	}
 	if !reflect.DeepEqual(found, []string{"legacy TLS"}) || run.Coverage.Checked != 0 || len(run.Coverage.Skipped) == 0 {
 		t.Fatalf("configuration result limit not enforced: %+v %+v", run.Coverage, found)
+	}
+}
+
+// A good setting is no open question. Only a setting that leaves TLS 1.3 out
+// asks for something, because the post quantum key exchange needs it.
+func TestSettingsForTLSThatAreGood(t *testing.T) {
+	const good, without = "INVENTORY", "CONFIGURED"
+	for _, tc := range []struct {
+		name, file, text string
+		want             []string
+	}{
+		{"NGINX", "nginx.conf", "ssl_protocols TLSv1.2 TLSv1.3;", []string{"1.2 " + good, "1.3 " + good}},
+		{"NGINX without TLS 1.3", "nginx.conf", "ssl_protocols TLSv1.2;", []string{"1.2 " + without}},
+		{"NGINX with an old version", "nginx.conf", "ssl_protocols TLSv1.1 TLSv1.2;", []string{"1.1 " + without, "1.2 " + without}},
+		{"NGINX with old and new ones", "nginx.conf", "ssl_protocols TLSv1.1 TLSv1.2 TLSv1.3;", []string{"1.1 " + without, "1.2 " + good, "1.3 " + good}},
+		{"Apache", "httpd.conf", "SSLProtocol -all +TLSv1.2 +TLSv1.3", []string{"1.2 " + good, "1.3 " + good}},
+		{"Apache without TLS 1.3", "httpd.conf", "SSLProtocol -all +TLSv1.2", []string{"1.2 " + without}},
+		{"Apache takes TLS 1.3 out", "httpd.conf", "SSLProtocol all -SSLv2 -SSLv3 -TLSv1 -TLSv1.1 -TLSv1.3", []string{"1.2 " + without}},
+		{"the oldest version", "openssl.cnf", "MinProtocol = TLSv1.2", []string{"1.2 " + good}},
+		{"the newest version", "openssl.cnf", "MaxProtocol = TLSv1.2", []string{"1.2 " + without}},
+		{"HAProxy", "haproxy.cfg", "bind :443 ssl crt a.pem ssl-min-ver TLSv1.2", []string{"1.2 " + good}},
+		{"Postfix", "main.cf", "smtpd_tls_protocols = >=TLSv1.2", []string{"1.2 " + good, "1.3 " + good}},
+		{"Postfix without TLS 1.3", "main.cf", "smtpd_tls_protocols = >=TLSv1.2, <=TLSv1.2", []string{"1.2 " + without}},
+		{"Terraform", "main.tf", "resource \"azurerm_storage_account\" \"a\" {\n  min_tls_version = \"TLS1_2\"\n}", []string{"1.2 " + good}},
+		{"NGINX on two lines", "nginx.conf", "ssl_protocols TLSv1.2 # one\n\n  \"TLSv1.3\";", []string{"1.2 " + good, "1.3 " + good}},
+		{"NGINX on many lines", "nginx.conf", "ssl_protocols\n\tTLSv1.1\n\tTLSv1.2\n;\nssl_ciphers RC4;", []string{" " + without, "1.1 " + without, "1.2 " + without}},
+		{"NGINX without a semicolon", "nginx.conf", "ssl_protocols TLSv1.2\nssl_ciphers RC4;", []string{" " + without, "1.2 " + without}},
+		{"HAProxy without TLS 1.3", "haproxy.cfg", "bind :443 ssl crt a.pem ssl-min-ver TLSv1.2 ssl-max-ver TLSv1.2", []string{"1.2 " + without}},
+		{"HAProxy with the newest version first", "haproxy.cfg", "bind :443 ssl ssl-max-ver TLSv1.2 ssl-min-ver TLSv1.1", []string{"1.1 " + without, "1.2 " + without}},
+		{"HAProxy up to TLS 1.3", "haproxy.cfg", "bind :443 ssl ssl-min-ver TLSv1.2 ssl-max-ver TLSv1.3", []string{"1.2 " + good}},
+		{"HAProxy turns it off", "haproxy.cfg", "ssl-default-bind-options no-sslv3 no-tlsv13", []string{"1.2 " + without}},
+		{"HAProxy passes over a word", "haproxy.cfg", "ssl-default-bind-options ssl-min-ver TLSv1.2 no-tlsv13", []string{"1.2 " + good}},
+		{"HAProxy passes over it first, too", "haproxy.cfg", "ssl-default-bind-options no-tlsv13 ssl-max-ver TLSv1.3", nil},
+		{"HAProxy only one version", "haproxy.cfg", "bind :443 ssl force-tlsv12", []string{"1.2 " + without}},
+		{"HAProxy only TLS 1.1", "haproxy.cfg", "bind :443 ssl ssl-min-ver TLSv1.1 ssl-max-ver TLSv1.1", []string{"1.1 " + without}},
+		{"PostgreSQL", "postgresql.conf", "ssl_min_protocol_version = 'TLSv1.2'\nssl_max_protocol_version = ''", []string{"1.2 " + good}},
+		{"PostgreSQL without TLS 1.3", "postgresql.conf", "ssl_min_protocol_version = 'TLSv1.2'\nssl_max_protocol_version = 'TLSv1.2'", []string{"1.2 " + without, "1.2 " + good}},
+		{"Envoy", "envoy.yaml", "a:\n  tls_params:\n    tls_minimum_protocol_version: TLSv1_2\n    tls_maximum_protocol_version: TLSv1_3", []string{"1.2 " + good}},
+		{"Envoy without TLS 1.3", "envoy.yaml", "a:\n  tls_params:\n    tls_minimum_protocol_version: TLSv1_2\n    tls_maximum_protocol_version: TLSv1_2", []string{"1.2 " + without, "1.2 " + good}},
+		{"Traefik without TLS 1.3", "a.yaml", "tls:\n  options:\n    default:\n      maxVersion: VersionTLS12", []string{"1.2 " + without}},
+		{"Traefik in TOML", "a.toml", "[tls.options.a]\nminVersion = \"VersionTLS12\"\nmaxVersion = \"VersionTLS12\"", []string{"1.2 " + without, "1.2 " + good}},
+		{"Traefik in Kubernetes", "a.yaml", "apiVersion: traefik.io/v1alpha1\nkind: TLSOption\nspec:\n  minVersion: VersionTLS12\n  maxVersion: VersionTLS12", []string{"1.2 " + without, "1.2 " + good}},
+		{"Istio", "a.yaml", "apiVersion: networking.istio.io/v1\nkind: Gateway\nspec:\n  servers:\n  - tls:\n      minProtocolVersion: TLSV1_2\n      maxProtocolVersion: TLSV1_2", []string{"1.2 " + without, "1.2 " + good}},
+		{"another version in Kubernetes", "a.yaml", "apiVersion: v1\nkind: Thing\nspec:\n  maxVersion: \"1.2\"", nil},
+		{"Caddy", "Caddyfile", "a.example {\n  tls {\n    protocols tls1.2 tls1.3\n  }\n}", []string{"1.2 " + good}},
+		{"Caddy without TLS 1.3", "Caddyfile", "a.example {\n  tls {\n    protocols tls1.2 tls1.2\n  }\n}", []string{"1.2 " + without}},
+		{"Caddy with old versions", "Caddyfile", "a.example {\n  tls {\n    protocols tls1.0 tls1.1\n  }\n}", []string{"1.0 " + without, "1.1 " + without}},
+		{"a load balancer without TLS 1.3", "main.tf", "resource \"aws_load_balancer_policy\" \"a\" {\n  policy_attribute {\n    name  = \"Protocol-TLSv1.2\"\n    value = \"true\"\n  }\n}", []string{"1.2 " + without}},
+		{"CloudFront to the server behind", "main.tf", "resource \"aws_cloudfront_distribution\" \"a\" {\n  origin {\n    custom_origin_config {\n      origin_ssl_protocols = [\"TLSv1.2\"]\n    }\n  }\n}", []string{"1.2 " + good}},
+		{"a list in Kubernetes", "ingress.yaml", "apiVersion: v1\nkind: ConfigMap\ndata:\n  ssl-protocols: TLSv1.2\n", []string{"1.2 " + without}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := scanTree(t, map[string]string{tc.file: tc.text + "\n"}, Defaults())
+			var got []string
+			for _, item := range run.Observations {
+				got = append(got, item.ProtocolVersion+" "+item.Kind)
+				asks := item.Kind == without && item.Algorithm == "TLS"
+				if asks != strings.HasPrefix(item.Reason, engine.NoTLS13) || asks != strings.HasPrefix(item.ReplaceWith, "TLS 1.3 with a hybrid") {
+					t.Errorf("TLS %s: reason %q, suggestion %q", item.ProtocolVersion, item.Reason, item.ReplaceWith)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

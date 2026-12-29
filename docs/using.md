@@ -1,11 +1,12 @@
 # Using Quantum Check
 
-Each part stands alone, so open only the one you need. Every option and its default is in [Settings](settings.md). For pull requests, see [GitHub Action](github-action.md) and [GitLab and Azure Pipelines](other-pipelines.md).
+New here? The [quick start](quick-start.md) goes from the first check to a first change. Here, each part stands alone, so open only the one you need. Every option and its default is in [Settings](settings.md). For pull requests, see [GitHub Action](github-action.md) and [GitLab and Azure Pipelines](other-pipelines.md).
 
 - [Make a report to share](#make-a-report-to-share)
 - [Make an audit pack](#make-an-audit-pack)
 - [Compare with official dates](#compare-with-official-dates)
 - [Show a badge in your README](#show-a-badge-in-your-readme)
+- [Turn a report into tasks](#turn-a-report-into-tasks)
 - [See what changed between two checks](#see-what-changed-between-two-checks)
 - [Check only some files, or before each commit](#check-only-some-files-or-before-each-commit)
 - [See findings in your editor](#see-findings-in-your-editor)
@@ -141,19 +142,70 @@ It has no grade, and its color is always the same. A low count can also mean tha
 
 The [GitHub Action](github-action.md#a-badge-that-stays-up-to-date) can keep the badge up to date.
 
+## Turn a report into tasks
+
+A report has a line for each place. A plan has a task for each change:
+
+```sh
+quantum-check code --show-paths --format json ./my-project > before.json
+quantum-check plan before.json
+```
+
+It reads only the saved report, so it needs no internet and not even the project. It comes with version 0.20.0. The reports of older versions work too.
+
+**What becomes one task.** Findings that one change repairs. Three old TLS versions and an old cipher in one `nginx.conf` are one task. A setting has a task for each file, because each file can belong to another server. The same method for the same purpose in one language is one task for the whole project, with all its places.
+
+**What each task says**
+
+- Its priority. `now` is weak today, or a certificate that has expired or ends soon. `next` is a key exchange or encryption, because someone can copy that data today and open it later. `later` is the rest: signatures, and keys where the check cannot see what they are for.
+- The reason, what to do now, and what to do later. For old TLS, now is to turn it off, and later is to let the post quantum key exchange in.
+- The suggested replacement and [the guide](#change-what-the-report-found), when there is one.
+- Each place, in the words that `quantum-check diff` uses. So you know what must be gone after the change.
+- A name such as `QC-d823da28`. The same report always gives the same plan, and a task keeps its name while places come and go. Another project can have a task with the same name.
+
+**Needs review.** Some findings only a person can judge, such as an MD5 that can name a picture or protect a password. They are questions, with what to do when the answer is yes and when it is no.
+
+**Not checked, and in no task.** The end of the plan says what the check could not read, and how many findings are in no task and why, such as those in tests.
+
+| Option | What it does |
+| --- | --- |
+| `--format json` | The same plan for a script or your own task tool, with every place |
+| `--max-places 0` | Shows every place in the text. Without it, each task shows 10 and says how many more there are |
+| `--save plan.md` | Saves the plan as a new file. It never writes over an older one |
+
+- A plan shows the names of files only when the report does. Without `--show-paths` it has short codes such as `file-258ea1365593d3fd`, and the tasks have the same names in both.
+- It works for reports of code, images, programs, websites, SSH servers, mail servers, login systems and `quantum-check computer`. An inventory (CBOM) does not have all that a plan needs, so `plan` does not take one.
+- It says what to look at first in this project. It does not know your partners, your rules or how long your data must stay private, so change the order when you know better.
+
 ## See what changed between two checks
 
 ```sh
 quantum-check diff last-month.json today.json
 ```
 
-Give it two JSON reports, or two CycloneDX inventories. It lists what is new, changed and gone. `--fail-on-new-risk` ends with exit code 1 when the new file has something at risk that the old one has not, and `--format json` gives the result to a script.
+Give it two JSON reports, or two CycloneDX inventories. Each finding of the old file is in one of these lists, and what only the new file has is `new`:
+
+| List | What it means |
+| --- | --- |
+| `gone` | The new check looked there again and does not find it. It read the file, or the file is not there any more |
+| `could not recheck` | The new check did not read this place, or the file does not say if it did. So nobody knows |
+| `changed` | It is still there, and something about it is different, such as the key size |
+| `the same` | Nothing changed. Only the number is shown |
+
+A finding goes to `could not recheck` when its file was too large or could not be read, when the new check got a list of files and this one was not in it, when the check stopped early or found nothing to read, when `--max-findings` cut the report short, or when it came from a file of `--rules` that the new check did not get. Without `--show-paths` a report does not say in which folder a file is. So when the new check left out one more folder, link or program than the old one, everything that is missing goes there. With `--show-paths` the answer is more exact.
+
+**See what became of your tasks.** `quantum-check diff --tasks before.json after.json` also lists each task of [the plan](#turn-a-report-into-tasks) for the old report, with how many of its places are gone, repaired, no longer counted, still there, changed or could not be rechecked. `repaired` means that it is still there, but what was wrong with it is not: a key that was too small, a certificate that ended, or a connection without the new key exchange. The old file has to be a JSON report for this.
+
+`--fail-on-new-risk` ends with exit code 1 when the new file has something at risk that the old one has not, and `--format json` gives the result to a script.
 
 - Two JSON reports give the most exact result. An inventory does not say which findings count, so all of them do.
 - A newer version of Quantum Check finds more, so part of what is new can be old code. The result says when the versions differ.
-- What the new check could not read is not listed as gone.
-- Inventories of other tools work too, by place and method only. Two tools can name one method in two ways, and then it is listed as gone and as new.
-- Moving a finding to another file gives one that is gone and one that is new.
+- An inventory says since version 0.20.0 what its check did not read. The inventories of older versions and of other tools do not say it. When the new file is one of those, what it does not have is under `could not recheck` and never under `gone`. Make it again with this version to know more.
+- An inventory does not say what is wrong with a certificate, such as an old signature. So a renewed certificate is `changed` there, and `repaired` only between two JSON reports.
+- Inventories of other tools are compared by place and method only. Two tools can name one method in two ways, and then it is listed as new, and the old name under `could not recheck`.
+- Moving a finding to another file, or giving the file another name, gives one that is gone and one that is new.
+- Check the same folder both times. A check of only a part of the project does not know the other files, so all that was in them looks gone. When nothing at all matches, the result says so.
+- A finding that you marked as checked is under `changed`, as one that does not count any more.
 
 ## Check only some files, or before each commit
 
@@ -168,7 +220,7 @@ For [pre-commit](https://pre-commit.com), add this to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/cybrsoldier/quantum-check
-    rev: v0.19.0
+    rev: v0.20.0
     hooks:
       - id: quantum-check
 ```
@@ -556,17 +608,27 @@ The tool reads the TLS versions, ciphers and key exchange groups that these prog
 | HAProxy | `haproxy.cfg` | The `ssl-default-bind-…` and `ssl-default-server-…` settings, and those on a `bind` or `server` line |
 | Caddy | `Caddyfile`, `Caddyfile.…` and `….caddyfile` | `protocols`, `ciphers`, `curves` and `key_type` in a `tls` block or in a snippet for one, `key_type` at the top, and `tls_curves` |
 | lighttpd | `lighttpd.conf` and other `.conf` files | `ssl.openssl.ssl-conf-cmd`, and the older settings such as `ssl.cipher-list` |
-| Traefik | YAML and TOML files with any name | `minVersion`, `cipherSuites` and `curvePreferences` in `tls.options` and `serversTransports`, and the `keyType` of new certificates |
-| Envoy | YAML files with any name | The oldest version, the ciphers and the curves in `tls_params` |
+| Traefik | YAML and TOML files with any name | `minVersion`, `maxVersion`, `cipherSuites` and `curvePreferences` in `tls.options` and `serversTransports`, and the `keyType` of new certificates |
+| Envoy | YAML files with any name | The oldest and the newest version, the ciphers and the curves in `tls_params` |
 | Postfix | `main.cf` and `master.cf` | The protocols, ciphers and curves of `smtpd`, `smtp`, `lmtp` and `tlsproxy` |
 | Dovecot | `dovecot.conf` and other `.conf` files | `ssl_min_protocol`. The ciphers and curves are not read yet |
-| PostgreSQL | `postgresql.conf` | `ssl_min_protocol_version`, and old ciphers in `ssl_ciphers`. The newest version and the groups are not read yet |
+| PostgreSQL | `postgresql.conf` | `ssl_min_protocol_version`, `ssl_max_protocol_version`, and old ciphers in `ssl_ciphers`. The groups are not read yet |
 | MySQL, MariaDB | `my.cnf` | `tls_version`. The ciphers are not read yet |
 | Redis | `redis.conf` and other `.conf` files | `tls-protocols`. The ciphers are not read yet |
 | OpenSSH | `sshd_config` of the server, `ssh_config` of the client, and the files in `sshd_config.d` and `ssh_config.d` | Key exchanges, host keys, ciphers and MACs |
 | OpenSSL | `openssl.cnf` | Versions, ciphers and groups |
 
 Some programs let you name only the versions to leave out. `smtpd_tls_protocols = !SSLv2, !SSLv3` in Postfix leaves TLS 1.0 and 1.1 in, so the report has `legacy TLS` for them. The settings allow these versions. The TLS library on the server can still refuse them.
+
+What the report says about a version of TLS:
+
+| In the settings | In the report |
+| --- | --- |
+| TLS 1.0, TLS 1.1 or SSL | `legacy TLS`, weak today |
+| TLS 1.2 and TLS 1.3, or TLS 1.2 as the oldest version | `TLS`, only in the list for a full inventory. This is a good setting |
+| TLS 1.2 without TLS 1.3, or TLS 1.2 as the newest version | `TLS`, `unknown`. The post quantum key exchange needs TLS 1.3, so find out why it is not allowed |
+
+Up to version 0.19.0, TLS 1.2 and TLS 1.3 were always `unknown` here, also in a good setting.
 
 The tool reads what is in the file. It says nothing about a setting that is not there, because then the program decides, and nothing about a value that comes from another setting. For a server that anybody can reach, `quantum-check web` and `quantum-check mail` show what it does.
 
@@ -618,7 +680,7 @@ The names in certificates can show people and internal servers, so they are left
 quantum-check fix nginx
 ```
 
-A guide says what to change, which versions it needs, how to test it, how to undo it and where the maker of the software explains it. It works without the internet. You can also [read them here](../fixes).
+[A plan](#turn-a-report-into-tasks) names the right guide for each task. A guide says what to change, which versions it needs, how to test it, how to undo it and where the maker of the software explains it. It works without the internet. You can also [read them here](../fixes).
 
 If you use an AI coding tool, `quantum-check fix --for-ai nginx` prints the same guide as a task, with the rule to change nothing else. Read the change before you accept it. Quantum Check itself never changes your files.
 
@@ -677,11 +739,13 @@ key = rsa.generate_private_key(65537, 2048)  # quantum-check: ignore: only signs
 
 The words after the second colon are your reason, and the report shows them. The mark works in the comments of every language the tool reads, in the `{{-- --}}` of Blade, in server settings, and in Terraform and Kubernetes files. A mark inside a string does not count.
 
-A mark can have an end date. After that day (UTC) the finding counts again, and the report says that the mark has ended:
+A mark can have an end date, written as year, month and day. After that day (UTC) the finding counts again, and the report says that the mark has ended:
 
 ```python
 key = rsa.generate_private_key(65537, 2048)  # quantum-check: ignore until 2027-06-30: the old tills need it
 ```
+
+When the date cannot be read, such as `2027-13-45` or `30.6.2027`, the mark does not hold. The finding counts, and the report names the line with the mistake, in the code or in the ignore file. The rest of the check goes on. Up to version 0.19.0, such a mark had no end.
 
 For a library in a dependency file, such as `package.json` or `requirements.txt`, use the ignore file.
 
@@ -770,7 +834,7 @@ A website check needs the network and no folder:
 docker run --rm ghcr.io/cybrsoldier/quantum-check web --authorized example.com
 ```
 
-The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.19.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
+The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.20.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
 
 ## When newer browsers cannot connect
 
@@ -1064,7 +1128,7 @@ If the tool reaches a limit, it says what it could not check.
 
 Only findings that count change the code. Findings under **not counted**, and findings that are already in the baseline, do not.
 
-`--allow-unknown` gives 0 in place of 2, for a pipeline that should go on. `quantum-check diff` uses 0, 3 and 4, and 1 with `--fail-on-new-risk`.
+`--allow-unknown` gives 0 in place of 2, for a pipeline that should go on. `quantum-check diff` uses 0, 3 and 4, and 1 with `--fail-on-new-risk`. `quantum-check plan` uses 0, 3 and 4. How much is in a plan never changes its exit code.
 
 Code 2 comes before code 1. A project with both `unknown` and `at_risk` results gives 2, so read the report, or its JSON form, and do not rely on code 1 alone.
 
@@ -1073,13 +1137,13 @@ Code 2 comes before code 1. A project with both `unknown` and `at_risk` results 
 Each release has a `SHA256SUMS` file, a list of its parts and a signed record of where it was built. With the [GitHub command line tool](https://cli.github.com):
 
 ```sh
-gh attestation verify quantum-check_0.19.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
+gh attestation verify quantum-check_0.20.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
 ```
 
 For the Docker image:
 
 ```sh
-gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.19.0 --repo cybrsoldier/quantum-check
+gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.20.0 --repo cybrsoldier/quantum-check
 ```
 
 The Mac download is not registered with Apple yet, so macOS may warn you the first time. Homebrew builds the tool on your own computer, which avoids that.

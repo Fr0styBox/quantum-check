@@ -24,7 +24,7 @@ type Gone struct {
 // A Baseline is what an earlier check found.
 type Baseline struct {
 	found   []Observation
-	unread  unreadPlaces
+	scope   Scope
 	Partial bool // That check stopped before the end.
 	older   bool // That check did not follow calls of functions, and it lists none.
 	plain   bool // That check did not look for the values that the code chooses from.
@@ -38,6 +38,7 @@ var (
 
 func ReadBaseline(data []byte) (*Baseline, error) {
 	var earlier struct {
+		Mode         string         `json:"mode"`
 		Rules        string         `json:"rules"`
 		Limitations  []string       `json:"limitations"`
 		Coverage     Coverage       `json:"coverage"`
@@ -47,6 +48,7 @@ func ReadBaseline(data []byte) (*Baseline, error) {
 		return nil, ErrNoReport
 	}
 	out := BaselineOf(*earlier.Observations, earlier.Coverage)
+	out.scope = scopeOf(earlier.Mode, earlier.Coverage)
 	if out.Empty() && len(*earlier.Observations) != 0 {
 		return nil, ErrNoKeys
 	}
@@ -74,7 +76,7 @@ func rulesFrom(rules string, first int) bool {
 }
 
 func BaselineOf(found []Observation, coverage Coverage) *Baseline {
-	out := &Baseline{Partial: coverage.stopped(), unread: coverage.unread()}
+	out := &Baseline{Partial: coverage.stopped(), scope: scopeOf("code", coverage)}
 	for _, item := range found {
 		if item.MatchKey != "" {
 			out.found = append(out.found, item)
@@ -92,17 +94,27 @@ func (c Coverage) stopped() bool {
 // can hide a name that another one shows, so both forms of it are here.
 type unreadPlaces struct {
 	names   map[string]bool
-	folders bool // One of them is a folder, with files that have no entry of their own.
+	folders bool // One of them can have files with names of their own in it.
 }
 
-func (c Coverage) unread() unreadPlaces {
-	out := unreadPlaces{names: map[string]bool{}}
-	for _, gap := range c.Skipped {
-		out.names[gap.Locator], out.names[Locator(gap.Locator, false)] = true, true
-		// The reasons that a scan gives for a whole folder.
-		out.folders = out.folders || strings.HasPrefix(gap.Reason, "directory ") || strings.HasPrefix(gap.Reason, "entry budget ")
+// bothForms gives names as they are, and as a report hides them.
+func bothForms(lists ...[]string) map[string]bool {
+	out := map[string]bool{}
+	for _, list := range lists {
+		for _, name := range list {
+			out[name], out[Locator(name, false)] = true, true
+		}
 	}
 	return out
+}
+
+// unread gives what this check did not read. A finding of the other check is in
+// no folder that the other one did not open either.
+func (s Scope) unread(other Scope) unreadPlaces {
+	both := bothForms(other.Folders)
+	return unreadPlaces{names: bothForms(s.Files, s.Folders, s.Parts), folders: len(s.Parts) != 0 || slices.ContainsFunc(s.Folders, func(name string) bool {
+		return !both[name] && !both[Locator(name, false)]
+	})}
 }
 
 // has says if a file was not read, by itself or with its folder. A hidden name
@@ -124,18 +136,92 @@ func (u unreadPlaces) has(locator string) bool {
 	}
 }
 
-// Unread gives a function that says if a check did not read a file.
-func (c Coverage) Unread() func(locator string) bool { return c.unread().has }
+// Scope says what a check did not read, so that a later comparison can tell a
+// finding that is gone from one that nobody looked for.
+type Scope struct {
+	Files      []string // Not read.
+	Folders    []string // Not read, with everything in them. So are links.
+	Parts      []string // Read in part or not at all. A folder, a program or a packed file can hold many places.
+	Listed     []string // The only files that were looked at, when ListedOnly is true.
+	Rules      []string // The rule files of the user, which find more than the rules of Quantum Check.
+	ListedOnly bool
+	Stopped    bool // The check ended early, found nothing to read or cannot name what is missing, so it can be anything.
+	CallsLeft  bool // Not every call of a function of the project was followed.
+	ListsLeft  bool // Not every method that is only named or only for the inventory is in the report.
+}
+
+// linkSkipped is the reason of a gap for a symbolic link.
+const linkSkipped = "symbolic link skipped"
+
+// partOfImage is a gap of a container image that names no file.
+var partOfImage = regexp.MustCompile(`^(?:container image|other images in the file|layer \d+ of \d+|\d+ of \d+ layers|\d+ (?:files|lists of the image|names in the layers|hard links in the layers))$`)
+
+// Scope gives the scope of this check, for a reader who has only its report.
+func (r *Run) Scope() Scope {
+	out := r.scope()
+	if !r.ListedOnly && r.FoundNothing() {
+		out.Stopped = true // It can be the wrong folder. A list of files says which ones it means.
+	}
+	return out
+}
+
+func (r *Run) scope() Scope {
+	out := scopeOf(r.Mode, r.Coverage)
+	out.Listed, out.ListedOnly, out.Rules = r.Listed, r.ListedOnly, r.RuleFiles
+	out.CallsLeft, out.ListsLeft = r.CallsLeft || slices.Contains(r.Limitations, CallsFailed), r.ListsLeft
+	return out
+}
+
+// FoundNothing says that there was no file that the check can read.
+func (r *Run) FoundNothing() bool {
+	return slices.ContainsFunc(r.Coverage.Skipped, func(gap Skip) bool { return gap.Locator == WholeTree && gap.Reason == NothingToCheck })
+}
+
+func scopeOf(mode string, coverage Coverage) Scope {
+	out := Scope{Files: slices.Clone(coverage.PartOnly)}
+	for _, gap := range coverage.Skipped {
+		switch {
+		case gap.Locator == WholeTree:
+			out.Stopped = out.Stopped || gap.Reason != NothingToCheck
+		case mode != "code" && mode != "program" && mode != "image": // A server has no files. What it did not answer can have been anything.
+			out.Stopped = true
+		case mode == "image" && partOfImage.MatchString(gap.Locator):
+			out.Stopped = true
+		case gap.Reason == linkSkipped, gap.Reason == "directory depth budget exceeded", strings.HasPrefix(gap.Reason, "entry budget "):
+			out.Folders = append(out.Folders, gap.Locator)
+		case mode != "code", strings.HasPrefix(gap.Reason, "directory "):
+			out.Parts = append(out.Parts, gap.Locator)
+		default:
+			out.Files = append(out.Files, gap.Locator)
+		}
+	}
+	return out
+}
+
+// Covers gives a function that says if the check looked for a finding of
+// another check once more.
+func (s Scope) Covers(other Scope) func(locator string) bool {
+	if s.Stopped {
+		return func(string) bool { return false }
+	}
+	unread, looks := s.unread(other), looksAt(s.ListedOnly, s.Listed)
+	return func(locator string) bool { return looks(locator) && !unread.has(locator) }
+}
+
+// LooksFor says if the check would list a finding of this kind, from this rule
+// file of the user or from none.
+func (s Scope) LooksFor(kind, ruleFile string) bool {
+	return !(s.ListsLeft && (kind == Named || kind == Inventory)) && (ruleFile == "" || slices.Contains(s.Rules, ruleFile))
+}
 
 // LooksAt gives a function that says if a file is in the scope of this check.
-func (r *Run) LooksAt() func(locator string) bool {
-	if !r.ListedOnly {
+func (r *Run) LooksAt() func(locator string) bool { return looksAt(r.ListedOnly, r.Listed) }
+
+func looksAt(listedOnly bool, listed []string) func(locator string) bool {
+	if !listedOnly {
 		return func(string) bool { return true }
 	}
-	names := make(map[string]bool, 2*len(r.Listed))
-	for _, name := range r.Listed {
-		names[name], names[Locator(name, false)] = true, true
-	}
+	names := bothForms(listed)
 	return func(locator string) bool { return names[locator] || names[Locator(locator, false)] }
 }
 
@@ -321,6 +407,8 @@ func (r *Run) CompareWith(baseline *Baseline) (known, unsure int) {
 			}
 		}
 	}
+	scope := r.scope()
+	unread, covers := baseline.scope.unread(scope), scope.Covers(baseline.scope)
 	fresh := make([]bool, len(r.Observations))
 	for _, tests := range []bool{false, true} { // The product first, so that a test never takes what is its own.
 		for i, item := range r.Observations {
@@ -358,14 +446,14 @@ func (r *Run) CompareWith(baseline *Baseline) (known, unsure int) {
 			known++
 		}
 		item.New = &fresh[i]
-		if r.Gates(*item) && baseline.unread.has(item.Locator) {
+		if r.Gates(*item) && unread.has(item.Locator) {
 			unsure++
 		}
 	}
-	if r.Coverage.stopped() {
+	if scope.Stopped {
 		return known, unsure
 	}
-	unread, listed, here := r.Coverage.unread(), r.LooksAt(), map[string]bool{}
+	here := map[string]bool{}
 	for _, item := range r.Observations {
 		here[cmp.Or(item.LineKey, item.MatchKey)] = r.ListedOnly || r.CallsLeft
 	}
@@ -382,7 +470,7 @@ func (r *Run) CompareWith(baseline *Baseline) (known, unsure int) {
 		if item.LineKey != "" && (here[item.LineKey] || still[item.LineKey] == item.Algorithm) { // Its line is there, and what callers give is not known.
 			continue
 		}
-		if item.Result != AtRisk || !r.Counts(item) || unread.has(item.Locator) || !listed(item.Locator) {
+		if item.Result != AtRisk || !r.Counts(item) || !covers(item.Locator) || !scope.LooksFor(item.Kind, item.RuleSource) {
 			continue
 		}
 		gone := Gone{Line: max(item.Line, 0), Locator: item.Locator, Algorithm: plainly(item.Algorithm)}
