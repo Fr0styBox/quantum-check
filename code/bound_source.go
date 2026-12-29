@@ -31,10 +31,11 @@ const (
 type sourceRule struct {
 	algorithm, parameter, purpose, result, reason string
 	bits                                          int
-	variant, mode, padding                        string // When the code says so.
-	source                                        string // The rule file, when it is none of ours.
-	unsure                                        bool   // The name can stand for something else in this file.
-	wraps                                         bool   // The method is in a call inside of this one, if anywhere.
+	variant, mode, padding                        string    // When the code says so.
+	source                                        string    // The rule file, when it is none of ours.
+	unsure                                        bool      // The name can stand for something else in this file.
+	wraps                                         bool      // The method is in a call inside of this one, if anywhere.
+	holds                                         keyHolder // It holds a key for another call near it, which can name the method.
 }
 
 // The names of CycloneDX for the padding of RSA. It has none for PSS.
@@ -96,6 +97,10 @@ func byKey(purpose string) sourceRule {
 	return sourceRule{purpose: purpose, result: engine.Unknown, reason: engine.KeyReason}
 }
 
+// readsRevoked is the rule for a call that reads a list of revoked certificates.
+// Someone signed it, and there is no key in it.
+var readsRevoked = byKey("unknown")
+
 // chosen is the same for a method whose name is not in the call, as in
 // Cipher.getInstance(name).
 func chosen(purpose string) sourceRule {
@@ -147,15 +152,18 @@ type boundSource struct {
 	hidden     map[string]bool     // Names above that the file also uses for something else.
 	parts      map[string]bool     // Names above from a line such as const { md } = forge.
 	constants  map[string]javaConstant
-	callAt     int             // Where the call that is judged starts.
-	blockEnds  []int           // By brace: where the block that holds the text after it ends.
-	wanted     map[string]bool // Last words of the calls to look at.
-	more       *languageRules  // From rule files.
+	function   struct{ start, at int } // Where the function of the last call starts, in C.
+	callAt     int                     // Where the call that is judged starts.
+	blockEnds  []int                   // By brace: where the block that holds the text after it ends.
+	wanted     map[string]bool         // Last words of the calls to look at.
+	more       *languageRules          // From rule files.
 	calls      []sourceCall
 	started    bool // There was something before this import.
 	again      bool // So what came before has to be read once more.
 	read       uint
 	headers    map[string]bool // In C, the libraries that the file includes.
+	cpp        []cppUse        // The objects of libraries for C++ that the file makes.
+	device     int             // In C, 2 when the file has the names of PKCS #11, and 1 when not.
 	ownHeaders []string        // In C, what else it includes.
 	brought    map[string]bool // The libraries that these bring. It is nil until it is asked for.
 	php        phpState
@@ -164,13 +172,18 @@ type boundSource struct {
 	opened     bool            // The mask has places in a text open, see callsInText.
 	inTexts    int             // How many texts are around the code that is read there.
 	mails      bool            // In Python, a library is imported that has starttls.
+	secures    bool            // In Python, ssl or pyOpenSSL is imported.
+	cookies    bool            // In Python, Tornado or Django is imported. Both sign cookies.
+	contexts   map[string]bool // In Python, the names that get a context for TLS here, see tlsContexts.
+	tokens     bool            // In a script, NestJS or Fastify gives an object for tokens.
 	signal     bool            // In Java, something of libsignal is imported.
-	declared   map[string]bool // Names of csharpNamedAlone or javaOwnNames that the file has a method for.
+	declared   map[string]bool // Names of csharpNamedAlone, javaOwnNames or javaFunction that the file has a method for.
 	modules    map[string]bool // In Rust, the modules that the file declares.
 
-	onlyMore     bool // In JavaScript, only the calls that its own reader leaves out.
-	certificates bool // In C#, the file uses the certificates of .NET.
-	protects     bool // In C#, the file sets the method of data protection.
+	onlyMore     bool            // In JavaScript, only the calls that its own reader leaves out.
+	certificates bool            // In C#, the file uses the certificates of .NET.
+	collections  map[string]bool // In C#, the names that hold several certificates. Nil until they are looked for.
+	protects     bool            // In C#, the file sets the method of data protection.
 
 	assigned []assignment // Names that get a value, and calls on names, for further.
 	typed    []typedName
@@ -187,8 +200,9 @@ type boundSource struct {
 	lists     map[int][]parameterList // By how many brackets are around it.
 	lines     []int                   // In Python, where a line starts that goes on with no bracket of the one before.
 
-	keysRead bool           // The next one was looked for.
-	android  *androidReader // What the file says about keys in the Android Keystore.
+	keysRead bool            // The next one was looked for.
+	android  *androidReader  // What the file says about keys in the Android Keystore.
+	randoms  map[string]bool // In Java and C#, the names for random numbers. Nil until they are looked for.
 
 	open   []openBracket // In C, PHP and Solidity, the brackets that are open at this place.
 	closes map[int]int   // Where the brackets in the arguments of a call end.
@@ -222,7 +236,10 @@ func within(module, name string) string {
 func (s *boundSource) bind(name, path string) {
 	if module := strings.TrimPrefix(path, "module:"); module == "web3" || strings.HasPrefix(module, "web3.") {
 		s.web3 = true
+	} else if strings.HasPrefix(module, "@nestjs/jwt") || strings.HasPrefix(module, "@fastify/jwt") || module == "fastify-jwt" {
+		s.tokens = true
 	}
+	s.cookies = s.cookies || s.language == "python" && (path == "tornado" || strings.HasPrefix(path, "tornado.") || strings.HasPrefix(path, "django."))
 	if !s.library(path) {
 		s.hide(name)
 		s.started = true
@@ -241,6 +258,7 @@ func (s *boundSource) bind(name, path string) {
 	s.names[name] = append(s.names[name], path)
 	s.again = s.again || s.started
 	s.mails = s.mails || s.language == "python" && (strings.HasPrefix(path, "smtplib") || strings.HasPrefix(path, "imaplib"))
+	s.secures = s.secures || s.language == "python" && (path == "ssl" || strings.HasPrefix(path, "ssl.") || path == "OpenSSL" || strings.HasPrefix(path, "OpenSSL."))
 	s.signal = s.signal || signalLibrary(path)
 }
 
@@ -266,7 +284,7 @@ func (s *boundSource) library(path string) bool {
 	}
 	switch s.language {
 	case "python":
-		return pythonModules[path]
+		return pythonModules[path] || strings.HasPrefix(path, ownModule)
 	case "java":
 		return javaLibrary(path)
 	case "csharp":
@@ -280,7 +298,7 @@ func (s *boundSource) library(path string) bool {
 }
 
 func (s *boundSource) hide(name string) {
-	if s.imported(name) {
+	if s.imported(name) || s.language == "typescript" && cryptoGlobals[name] {
 		s.hidden[name] = true
 	}
 }
@@ -328,6 +346,7 @@ func (s *boundSource) collect() {
 	s.calls, s.hidden, s.started = nil, map[string]bool{}, false
 	s.assigned, s.typed, s.bare, s.uses, s.braces, s.blockEnds = nil, nil, nil, nil, nil, nil
 	s.fieldUses, s.withValue, s.lines, s.cuts, s.straight = nil, 0, nil, nil, nil
+	s.contexts = nil
 	s.lists = map[int][]parameterList{}
 	s.elseIfs = map[int]bool{}
 	always := -1   // How many brackets are open around using (...) and the like.
@@ -424,8 +443,15 @@ func (s *boundSource) collect() {
 			}
 		}
 		if at.word == "require" && !attribute && s.language == "typescript" {
-			if method, found := s.requiredCall(); found {
-				s.calls = append(s.calls, sourceCall{start: method.start, arguments: s.peek().end, name: "require." + s.word(method)})
+			if method, name, found := s.requiredCall(); found {
+				s.calls = append(s.calls, sourceCall{start: method.start, arguments: s.peek().end, name: name})
+				before, previous, last = sourceToken{}, method, s.word(method)
+				continue
+			}
+		}
+		if (at.word == "promisify" || at.word == "util") && !attribute && s.language == "typescript" {
+			if method, name, found := s.promisedAt(at.word); found {
+				s.calls = append(s.calls, sourceCall{start: method.start, arguments: s.peek().end, name: name})
 				before, previous, last = sourceToken{}, method, s.word(method)
 				continue
 			}
@@ -489,10 +515,13 @@ func (s *boundSource) judged(name, first, end string, attribute bool, last strin
 	if _, known := csharpCertificateKeys[end]; known && s.certificates && (attribute || name != end) {
 		return true
 	}
-	if _, known := s.accountCall(name, end); known || s.namedAlone(name, end, attribute, last) {
+	if _, known := s.accountCall(name, end); known || s.namedAlone(name, end, attribute, last) || !attribute && s.isGlobal(name, end) {
 		return true
 	}
 	if name == end {
+		if s.language == "java" && !attribute && last != "new" && startsCall(last) && s.javaFunction(name) {
+			return true
+		}
 		// In C# a bare name is a class, as in new RSACng().
 		return !attribute && last != "def" && last != "function" && last != "class" && last != "fn" && s.imported(name) &&
 			(s.language != "csharp" && !(s.language == "java" && s.wanted[name]) || last == "new")
@@ -558,6 +587,10 @@ func (s *boundSource) resolve(name string) []string {
 			if long {
 				path += "." + rest
 			}
+			if s.language == "python" && strings.HasPrefix(path, ownModule) {
+				list = append(list, s.inOwnModule(path)...)
+				continue
+			}
 			list = append(list, path)
 		}
 		return list
@@ -605,6 +638,12 @@ func (s *boundSource) judge(call sourceCall) []sourceRule {
 		return s.solidityRules(call)
 	}
 	s.callAt = call.begin
+	if s.language == "rust" && !startsSmall(call.name[1+strings.LastIndexByte(call.name, '.'):]) && s.isPattern(call) {
+		return nil
+	}
+	if s.wrapsAgain(call) {
+		return nil
+	}
 	if rule, known := s.certificateKey(call); known {
 		return []sourceRule{rule}
 	}
@@ -612,6 +651,9 @@ func (s *boundSource) judge(call sourceCall) []sourceRule {
 		return []sourceRule{rule}
 	}
 	if rules, known := s.aloneRules(call); known {
+		return rules
+	}
+	if rules, known := s.globalRules(call); known {
 		return rules
 	}
 	first, _, _ := strings.Cut(call.name, ".")
@@ -668,6 +710,13 @@ func (s *boundSource) judge(call sourceCall) []sourceRule {
 		case s.language == "rust":
 			if crate, _, _ := strings.Cut(path, "."); s.hidden[first] && crate == first && rustOnlyListed[crate] {
 				continue // The module des of the project, and not the crate.
+			}
+			if shown, more := s.rustKeyRead(path, call); more {
+				if len(shown) == 0 {
+					return nil
+				}
+				rules = shown
+				break
 			}
 			rules = s.rustRules(path, call, arguments)
 		default:
@@ -914,6 +963,11 @@ func tokenSource(ctx context.Context, language string, bound bool) func([]byte, 
 					rule.parameter, rule.bits, rule.variant, rule.mode, rule.padding = item.Parameter, item.Bits, item.Variant, item.Mode, item.Padding
 					made[call.begin] = rule
 				}
+				named := sourceRule{algorithm: item.Algorithm, purpose: item.Purpose}
+				if strings.Contains(strings.ToUpper(text), "WITH") { // SHA256withRSA
+					named.purpose = "signature"
+				}
+				loose.inside(call, named) // new CipherInputStream(in, Cipher.getInstance("AES/GCM/NoPadding"))
 				if language == "python" && item.Kind != engine.Inventory && source.notForSecurity(call) {
 					item.Ignored, item.IgnoredBy, item.IgnoreReason = true, "code", notForSecurity
 				}
@@ -922,7 +976,12 @@ func tokenSource(ctx context.Context, language string, bound bool) func([]byte, 
 				}
 			}
 		}
+		var held []looseCall
 		for _, one := range loose.items {
+			if one.rule.holds != 0 && !one.inside {
+				held = append(held, one)
+				continue
+			}
 			if !one.inside && !add(one.rule.observation(language, one.line)) {
 				return finish(true, "")
 			}
@@ -961,6 +1020,13 @@ func tokenSource(ctx context.Context, language string, bound bool) func([]byte, 
 			}
 			if entry := countingEntry(item); !counted[entry] {
 				if counted[entry] = true; !add(item) {
+					return finish(true, "")
+				}
+			}
+		}
+		if len(held) != 0 {
+			for _, one := range source.aloneOnly(held, slices.Concat(found, inventory), breaks) {
+				if !add(one.rule.observation(language, one.line)) {
 					return finish(true, "")
 				}
 			}

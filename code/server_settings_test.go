@@ -263,6 +263,7 @@ func TestMySQLSettingsOfAProject(t *testing.T) {
 	run := scanTree(t, map[string]string{
 		"db/my.cnf":       config,
 		"safe/my.cnf":     safe,
+		"dash/my.cnf":     "[mysqld]\ntls-version=TLSv1.1\n",
 		"other/mysql.txt": config,
 	}, options)
 	var atRisk []string
@@ -271,7 +272,7 @@ func TestMySQLSettingsOfAProject(t *testing.T) {
 			atRisk = append(atRisk, fmt.Sprintf("%s:%d %s %s guide=%q", item.Locator, item.Line, item.Algorithm, item.ProtocolVersion, item.Fix))
 		}
 	}
-	want := []string{`db/my.cnf:2 legacy TLS 1.0 guide=""`}
+	want := []string{`dash/my.cnf:2 legacy TLS 1.1 guide=""`, `db/my.cnf:2 legacy TLS 1.0 guide=""`}
 	if !reflect.DeepEqual(atRisk, want) {
 		t.Errorf("at risk: %q, want %q", atRisk, want)
 	}

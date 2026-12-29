@@ -30,7 +30,8 @@ func goLibraries(add func(path, names string, rule sourceRule)) {
 		add(path, "Parse ParseWithClaims", signs)
 	}
 
-	add("crypto/x509", "ParseCertificate ParseCertificates ParseCertificateRequest ParseRevocationList", reads)
+	add("crypto/x509", "ParseCertificate ParseCertificates ParseCertificateRequest", reads)
+	add("crypto/x509", "ParseRevocationList", readsRevoked)
 	add(x+"ssh/knownhosts", "New", reads)
 	add(x+"ssh", "PublicKeys PublicKeysCallback", signs)
 	add(x+"ssh", "Dial NewClientConn NewServerConn", ssh)
@@ -150,6 +151,9 @@ var goDigests = map[string]sourceRule{
 
 // goDigest is what a call on one of these hashes shows.
 func goDigest(name *ast.SelectorExpr, method string, imports map[string]string) (sourceRule, bool) {
+	if rule, known := goHashName(name, imports); known { // crypto.SHA256.New()
+		return rule, method == "New"
+	}
 	pkg, plain := name.X.(*ast.Ident)
 	if !plain || !slices.Contains(goDigestPaths, imports[pkg.Name]) {
 		return sourceRule{}, false
@@ -200,10 +204,24 @@ func goPackageName(path string) string {
 		return "miscreant"
 	case "github.com/quic-go/quic-go":
 		return "quic"
+	case "github.com/ProtonMail/go-crypto/openpgp/v2": // The first version is openpgp, and a file can have both.
+		return "v2"
 	case "github.com/opencontainers/go-digest":
 		return "digest"
 	case "github.com/SherClockHolmes/webpush-go":
 		return "webpush"
+	case "github.com/go-jose/go-jose", "github.com/go-jose/go-jose/v3", "github.com/go-jose/go-jose/v4", "gopkg.in/square/go-jose.v2", "gopkg.in/go-jose/go-jose.v2":
+		return "jose"
+	case "github.com/russellhaering/goxmldsig":
+		return "dsig"
+	case "github.com/coreos/go-oidc":
+		return "oidc"
+	case "github.com/jedisct1/go-minisign":
+		return "minisign"
+	case "github.com/minio/sha256-simd":
+		return "sha256"
+	case "github.com/tyler-smith/go-bip32", "github.com/tyler-smith/go-bip39", "software.sslmate.com/src/go-pkcs12":
+		return path[strings.LastIndexByte(path, '-')+1:]
 	}
 	name := path[strings.LastIndexByte(path, '/')+1:]
 	if folder := strings.TrimSuffix(path, "/"+name); goMajor.MatchString(name) {

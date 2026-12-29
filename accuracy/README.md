@@ -14,48 +14,50 @@ Add `-list` to see each place that was missed and each wrong report.
 
 | Kind | Places | Right | Place only | Missed | Size right |
 | --- | --- | --- | --- | --- | --- |
-| Calls of a library | 359 | 306 (85%) | 21 | 32 | 67 of 99 |
-| Later steps with an object | 181 | 78 (43%) | 7 | 96 | 27 of 45 |
+| Calls of a library | 359 | 317 (88%) | 26 | 16 | 69 of 104 |
+| Later steps with an object | 181 | 86 (48%) | 10 | 85 | 28 of 50 |
 | Settings | 178 | 105 (59%) | 0 | 73 | 76 of 79 |
 | Methods that are only named | 31 | 5 (16%) | 0 | 26 | 1 of 1 |
 | Libraries in dependency files | 61 | 48 (79%) | 0 | 13 | none |
 | Certificates and public keys | 23 | 14 (61%) | 0 | 9 | 12 of 12 |
-| All | 833 | 556 (67%) | 28 | 249 | 183 of 236 |
+| All | 833 | 575 (69%) | 36 | 222 | 186 of 246 |
 
-Wrong names: 1. False alarms: 0.
+Wrong names: 5. False alarms: 0.
 
 | Folder | Places | Right | Place only | Missed | Size right | Wrong names | False alarms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| C and C++ | 54 | 36 (67%) | 1 | 17 | 13 of 14 | 0 | 0 |
-| C# | 65 | 37 (57%) | 1 | 27 | 11 of 13 | 0 | 0 |
-| Go | 69 | 45 (65%) | 5 | 19 | 10 of 12 | 0 | 0 |
-| Java | 84 | 60 (71%) | 7 | 17 | 20 of 32 | 0 | 0 |
-| JavaScript and TypeScript | 84 | 66 (79%) | 4 | 14 | 26 of 33 | 0 | 0 |
-| Kotlin | 80 | 51 (64%) | 3 | 26 | 17 of 25 | 0 | 0 |
+| C and C++ | 54 | 37 (69%) | 1 | 16 | 13 of 14 | 0 | 0 |
+| C# | 65 | 38 (58%) | 3 | 24 | 11 of 14 | 0 | 0 |
+| Go | 69 | 47 (68%) | 6 | 16 | 10 of 13 | 0 | 0 |
+| Java | 84 | 63 (75%) | 8 | 13 | 22 of 34 | 0 | 0 |
+| JavaScript and TypeScript | 84 | 67 (80%) | 4 | 13 | 26 of 33 | 0 | 0 |
+| Kotlin | 80 | 55 (69%) | 2 | 23 | 17 of 28 | 0 | 0 |
 | Certificates and public keys | 19 | 14 (74%) | 0 | 5 | 12 of 12 | 0 | 0 |
-| PHP | 42 | 31 (74%) | 2 | 9 | 9 of 9 | 0 | 0 |
-| Python | 74 | 54 (73%) | 3 | 17 | 11 of 19 | 1 | 0 |
-| Ruby | 48 | 34 (71%) | 1 | 13 | 8 of 8 | 0 | 0 |
-| Rust | 54 | 38 (70%) | 0 | 16 | 16 of 19 | 0 | 0 |
+| PHP | 42 | 33 (79%) | 2 | 7 | 9 of 10 | 0 | 0 |
+| Python | 74 | 56 (76%) | 5 | 13 | 11 of 19 | 5 | 0 |
+| Ruby | 48 | 36 (75%) | 1 | 11 | 8 of 10 | 0 | 0 |
+| Rust | 54 | 39 (72%) | 2 | 13 | 16 of 19 | 0 | 0 |
 | Settings and dependency files | 108 | 48 (44%) | 0 | 60 | 19 of 22 | 0 | 0 |
-| Swift | 52 | 42 (81%) | 1 | 9 | 11 of 18 | 0 | 0 |
-| All | 833 | 556 (67%) | 28 | 249 | 183 of 236 | 1 | 0 |
+| Swift | 52 | 42 (81%) | 2 | 8 | 12 of 18 | 0 | 0 |
+| All | 833 | 575 (69%) | 36 | 222 | 186 of 246 | 5 | 0 |
 
 This is what the inventory of Quantum Check has (`--cbom`). Compare other tools with these lines, because they are measured the same way:
 
 | Kind | Places | Right | Place only | Missed | Size right |
 | --- | --- | --- | --- | --- | --- |
-| Calls of a library | 359 | 275 (77%) | 2 | 82 | 66 of 98 |
-| Later steps with an object | 181 | 74 (41%) | 3 | 104 | 26 of 44 |
-| Settings | 178 | 93 (52%) | 0 | 85 | 68 of 71 |
+| Calls of a library | 359 | 309 (86%) | 23 | 27 | 68 of 103 |
+| Later steps with an object | 181 | 82 (45%) | 9 | 90 | 27 of 49 |
+| Settings | 178 | 94 (53%) | 0 | 84 | 68 of 71 |
 | Methods that are only named | 31 | 1 (3%) | 0 | 30 | none |
 | Libraries in dependency files | 61 | 48 (79%) | 0 | 13 | none |
 | Certificates and public keys | 23 | 6 (26%) | 0 | 17 | 0 of 4 |
-| All | 833 | 497 (60%) | 5 | 331 | 160 of 217 |
+| All | 833 | 540 (65%) | 32 | 261 | 163 of 227 |
 
-Wrong names: 1. False alarms: 0.
+Wrong names: 5. False alarms: 0.
 
 <!-- End of the tables. -->
+
+Four of the five wrong names are in one file, `python/clinic/archive_digest.py`. Its code takes the cipher from a table of two, and a settings file on the server says which one. The answers say that the method is not clear there. The tool names both ciphers of the table. We left the answers as they were.
 
 [results.csv](results.csv) has the result for every single place.
 
@@ -119,7 +121,7 @@ This third set has 12 small projects in Go, JavaScript, TypeScript, Python and C
 | With it, before the corrections | 157 of 297 (53%) | 13 | 127 | 0 | 0 |
 | With the corrections | 198 of 297 (67%) | 9 | 90 | 0 | 0 |
 
-**53% is the figure to trust for other code.** For the last line we had seen what was missed. Nobody has read the answers a second time yet.
+**53% is the figure to trust for other code.** For the last line we had seen what was missed. Nobody has read the answers a second time yet. The table has the results of version 0.14.0. The command shows what the current code finds, and that can be more.
 
 ## Measure with real projects
 

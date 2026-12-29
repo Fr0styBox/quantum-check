@@ -1,12 +1,12 @@
 # How accurate is Quantum Check?
 
-We ran Quantum Check on well known open source projects and compared the results with the code. We did this five times, each time with projects that were new to the tool. The last two checks were for version 0.18.0, with 20 programs each.
+We ran Quantum Check on well known open source projects and compared the results with the code. We did this six times, each time with projects that were new to the tool. The last check was for version 0.19.0, with 20 programs.
 
-- **What it says is mostly right.** 7 of 196 findings were wrong in one check and 1 of 195 in the other. None named a wrong method.
-- **It misses a lot.** It showed 59% of the calls of a cryptographic library in one check and 52% in the other. Version 0.15.0 showed 37% and 38% of the same calls. Our goal was 60%.
-- **It misses even more of RSA and elliptic curves,** which matter most here. In the last check it showed 33% of these calls.
-- **It misses the most of everything else.** Counted together with later steps, settings and names, it showed about a quarter of all places.
-- **In both checks together it is weakest in C and C++,** where it showed 37% and 22% of the calls.
+- **What it says is mostly right.** 7 of 178 findings were wrong. All 7 had the right place and a wrong detail, mostly the purpose. None named a wrong method and none was a false alarm. Our goal was at most 2 in 100, and we missed it with 3.9.
+- **It still misses a lot.** It showed 71% of the calls of a cryptographic library. Version 0.18.0 showed 61% of the same calls. Our goal was 60%. After corrections from what the check taught us, it shows 74% of them, and [that is no test result](#the-sixth-check-after-the-corrections).
+- **It misses more of RSA and elliptic curves,** which matter most here. It showed 51% of these calls.
+- **It misses the most of everything else.** Counted together with later steps, settings and names, it showed 31% of all places.
+- **It is weakest in C, C# and Swift,** where it showed half of the calls or less.
 
 Use it as a fast first look, not as proof that nothing is left.
 
@@ -14,11 +14,11 @@ Use it as a fast first look, not as proof that nothing is left.
 
 - **It can miss things.** It knows common patterns, not every way to write code. An empty list does not mean there is nothing to find.
 - **A compiled program shows less than its source code.** Names that are put together while it runs, scrambled code and native code made from Java or .NET are not visible. [What it can see](using.md#check-software-without-its-source-code)
-- **It mostly reads each file by itself.** If one file makes a key and another file uses it, only the first one may be listed. A key size in a constant of another file is not known. It does follow what your code gives to [functions of your own](using.md#functions-of-your-own) in other files, in Go, JavaScript, TypeScript, Python, Java, Kotlin and C#, when it is clear which function is meant.
+- **It mostly reads each file by itself.** If one file makes a key and another file uses it, only the first one may be listed. It does know [a key size in a constant of another file](using.md#when-the-code-chooses-the-method), when it is clear which one is meant. It also follows what your code gives to [functions of your own](using.md#functions-of-your-own) in other files, in Go, JavaScript, TypeScript, Python, Java, Kotlin and C#, when it is clear which function is meant.
 - **A new method in code is not `ready` yet.** The tool sees that your code names ML-KEM or ML-DSA. It cannot see if that code runs. That is why it has its own part in the report, and why the JSON report and the inventory call it `unknown`.
 - **A `ready` website is about that one connection.** It says nothing about the servers behind it.
 - **It is not a certificate or an audit,** and it is no promise that you are safe from quantum computers.
-- **It can point at code nobody uses.** It sees the code, not what runs.
+- **It can point at code nobody uses.** It sees the code, not what runs. When a table has five methods, it shows all five, although your program may only ever pick one.
 - **It does not know if two methods work together.** If a file uses ML-KEM and also X25519 or an elliptic curve key exchange, the older one is listed as `unknown` with the words "possible hybrid". Using both together is a good step, and most systems move that way. Check that they really work together.
 - **It does not follow every object.** It lists the calls of a library, such as the one that reads a key. A later call on that key, as in `key.sign()`, is found in Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Ruby and Swift, when the key stays in the same file and it is clear which key is meant. A key that a function of your own hands out is followed only in Ruby and Swift, in the same file.
 - **It does not know every new library.** It knows the new methods in Go, Java and .NET, Bouncy Castle, Node.js, `@noble/post-quantum`, Python's `cryptography` and `oqs`, Ruby's `openssl`, Apple's CryptoKit, the Rust crates of RustCrypto, aws-lc-rs, pqcrypto and liboqs, and the main parts of CIRCL.
@@ -147,6 +147,83 @@ We compared the two versions on five folders of real source code with about 32,0
 - **The check takes longer**, because it opens some files again. On a laptop that was busy with other work the library of Go took 9 seconds and not 6, the modules of Go 15 and not 8, the library of Python 13 and not 2, and 12,295 files from npm 52 and not 25. Python takes the most, because nearly every file of its library brings in many others.
 - When the time for the check runs out, it stops following calls and says so in the report. The findings themselves are complete by then.
 - Separate reviews wrote more than 7,000 small projects to find calls that go missing without a word. They found many, and nearly all are corrected. Some rare ways to load a file are left, such as `require(name)` with a variable or `importlib` in Python. There the size of such a call is missing from the report.
+
+## Sixth check, version 0.19.0
+
+We checked again with 20 programs that the tool had never seen. The tool, the rules and our goals were fixed before the programs were downloaded. Two AI readers read 395 source files without seeing a result, and a third one decided where they differed. That gave 724 places that have to do with cryptography.
+
+### What it shows and what it misses
+
+| Question | Our goal | 0.19.0 | 0.18.0 | 0.15.0 |
+| --- | --- | --- | --- | --- |
+| Calls of a library that are shown with the right method | 60% | 177 of 251 (**71%**) | 152 (61%) | 105 (42%) |
+| Findings that are wrong | at most 2 in 100 | 7 of 178 (3.9 in 100) | not judged | not judged |
+
+- **We met the goal for the calls and missed the one for wrong findings.**
+- **Do not compare 71% with the 59% or 52% of the checks before.** Those were other programs, and these are easier. Version 0.18.0 shows 61% here and showed 52% in the fifth check. The fair comparison is 0.18.0 on the same files: 10 points more.
+- **One program weighs much.** neon has 37 of the 251 calls and 10 of the 25 that are new. Without it the result is 67%, and 60% for version 0.18.0.
+- No call that version 0.18.0 had right is lost.
+- By chance alone, the 71% could be anything from 65% to 76%.
+- Version 0.19.0 took 74 seconds for all 20 programs, and version 0.18.0 took 41. It follows values through more files. After the corrections it takes 51 seconds, and version 0.18.0 took 28 when both were measured in turn on a less busy computer.
+
+| Kind of place | Places | Right in 0.19.0 | Right in 0.18.0 |
+| --- | --- | --- | --- |
+| Calls of a library | 251 | 177 (71%) | 152 (61%) |
+| Later steps with an object | 103 | 31 (30%) | 25 (24%) |
+| Settings | 57 | 12 (21%) | 11 (19%) |
+| Methods that are only named | 307 | 5 (2%) | 5 (2%) |
+| Certificates and public keys inside code | 6 | 0 | 0 |
+| All | 724 | 225 (31%) | 193 (27%) |
+
+### By kind of method
+
+| Method | Calls | Right in 0.19.0 | Right in 0.18.0 |
+| --- | --- | --- | --- |
+| RSA, elliptic curves, DSA and Diffie-Hellman | 41 | 21 (51%) | 17 (41%) |
+| Weak hashes and ciphers, such as MD5, SHA-1 and DES | 37 | 29 (78%) | 29 (78%) |
+| TLS and SSH | 30 | 25 (83%) | 14 (47%) |
+| Others, such as AES, SHA-256 and password hashes | 119 | 87 (73%) | 84 (71%) |
+| The code does not say which | 24 | 15 (62%) | 8 (33%) |
+
+### By language
+
+There are few calls for each language, so this is only a rough hint. The files of the Kotlin program had no call of a library.
+
+| Language | Calls | Right in 0.19.0 | Right in 0.18.0 |
+| --- | --- | --- | --- |
+| C and C++ | 14 | 6 (43%) | 1 (7%) |
+| C# | 42 | 21 (50%) | 16 (38%) |
+| Go | 8 | 6 (75%) | 6 (75%) |
+| Java | 16 | 9 (56%) | 9 (56%) |
+| JavaScript and TypeScript | 29 | 19 (66%) | 18 (62%) |
+| PHP | 26 | 23 (88%) | 22 (85%) |
+| Python | 21 | 19 (90%) | 18 (86%) |
+| Ruby | 30 | 27 (90%) | 27 (90%) |
+| Rust | 37 | 33 (89%) | 23 (62%) |
+| Swift | 28 | 14 (50%) | 12 (43%) |
+
+### The wrong findings
+
+We took 178 findings by chance, at most 10 from each program. 160 were right. 11 were true but said less than the code shows. 7 had a wrong detail: six of them the purpose, such as "key exchange" where the code loads a key for TLS, and one said that TLS 1.3 is not allowed where only a setting can turn it off. Six of the 7 are the same in version 0.18.0. A second judge looked at 50 of the findings without seeing the first answers, and all 50 answers were the same. None of the 7 was among them.
+
+The files that the readers read have 2 false alarms as well, which were not among the 178. One key was listed twice. And SHA-256 was shown where a program gives its name to a function of its own, which [the tool does on purpose](using.md#functions-of-your-own).
+
+**We corrected the 7 details and the key that was listed twice after the check, and a library behind the project's own files is found more often now.** The check used a build from before these corrections, so all figures above are the ones of that build.
+
+### The sixth check after the corrections
+
+We corrected the tool with what we learned. We also wrote the part anew that follows [the methods that the code chooses](using.md#when-the-code-chooses-the-method). Then we ran it again on the same programs. The version that you get shows 186 of the 251 calls with the right method (74%). No call that was right before is lost. We did not judge its findings again.
+
+**74% is no test result.** We had seen these programs when we corrected the tool. All nine calls that are new are in two of the 20 programs: 7 in nginx, where the library stands behind the project's own headers, and 2 in yt-dlp, where it stands behind a module of the project. On other programs the gain can be smaller. The result of the test stays 71%.
+
+[sixth-check.csv](../accuracy/sixth-check.csv) has each of the 251 calls with its file, its line, a link to the code, and the result of version 0.18.0, of the check and after the corrections.
+
+### What these numbers do not say
+
+- **AI models of one maker wrote the answers and judged the findings.** No cryptographer has checked them.
+- 20 well known programs do not stand for all code.
+- A place that all readers missed is not counted. So the true share is probably a little lower.
+- 95 of the files were picked with a list of known libraries. That can make the result look a little better than it is.
 
 ## Fourth and fifth check, version 0.18.0
 
@@ -422,6 +499,31 @@ In the same projects up to 20 source files each were read, chosen before the fir
 - The next check needs other projects again.
 
 Using RSA or an elliptic curve is normal today. Nothing here says that one of these projects is unsafe.
+
+## The projects of the sixth check
+
+| Language | Project | Version | Commit |
+| --- | --- | --- | --- |
+| Ruby | [Freika/dawarich](https://github.com/Freika/dawarich) | 1.26.6 | `9865dc2c1585` |
+| Ruby | [huginn/huginn](https://github.com/huginn/huginn) | v2026.12.26 | `9c25ef50073f` |
+| Ruby | [basecamp/kamal](https://github.com/basecamp/kamal) | v2.13.0 | `a0a494d69aa2` |
+| Swift | [altstoreio/AltStore](https://github.com/altstoreio/AltStore) | v2.3 | `04311c072d3f` |
+| Swift | [Ranchero-Software/NetNewsWire](https://github.com/Ranchero-Software/NetNewsWire) | iOS-7.4.1-7256 | `3b700843c4ff` |
+| Swift | [XcodesOrg/XcodesApp](https://github.com/XcodesOrg/XcodesApp) | v4.2.1b43 | `3231e33afdd3` |
+| JavaScript and TypeScript | [NginxProxyManager/nginx-proxy-manager](https://github.com/NginxProxyManager/nginx-proxy-manager) | v2.17.1 | `89c43f564422` |
+| JavaScript and TypeScript | [Eugeny/tabby](https://github.com/Eugeny/tabby) | v1.0.238 | `54869e108aaa` |
+| Python | [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) | 2026.12.12 | `86991dfea6bc` |
+| Python | [jumpserver/jumpserver](https://github.com/jumpserver/jumpserver) | v5.3.0 | `c49038c07828` |
+| C# | [btcpayserver/btcpayserver](https://github.com/btcpayserver/btcpayserver) | v2.5.1 | `d77917cc4dc7` |
+| C# | [TechnitiumSoftware/DnsServer](https://github.com/TechnitiumSoftware/DnsServer) | v15.6.2 | `0dd592aad21e` |
+| C and C++ | [nginx/nginx](https://github.com/nginx/nginx) | release-1.31.11 | `e9b917e3736f` |
+| C and C++ | [redis/redis](https://github.com/redis/redis) | 8.12.2 | `048c952b2e26` |
+| Java | [alibaba/nacos](https://github.com/alibaba/nacos) | 3.3.1 | `a82b95acd29f` |
+| Java | [jenkinsci/jenkins](https://github.com/jenkinsci/jenkins) | jenkins-2.596 | `d45767a96c55` |
+| Go | [traefik/traefik](https://github.com/traefik/traefik) | v3.8.3 | `c2f95b0c0100` |
+| Kotlin | [2dust/v2rayNG](https://github.com/2dust/v2rayNG) | 2.3.15 | `57907cf354d9` |
+| Rust | [neondatabase/neon](https://github.com/neondatabase/neon) | release-proxy-8853 | `58abce020794` |
+| PHP | [FreshRSS/FreshRSS](https://github.com/FreshRSS/FreshRSS) | 1.31.1 | `598b6b66ce5a` |
 
 ## The projects of the fifth check
 

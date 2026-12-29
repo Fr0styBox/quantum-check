@@ -16,11 +16,12 @@ var objectVerbs = func() map[string]map[string]string {
 	verbs := map[string]map[string]string{}
 	for language, groups := range map[string]map[string]string{
 		"python": {
-			"encryption": "encrypt decrypt encrypt_and_digest decrypt_and_verify encrypt_and_tag update update_into finalize finalize_with_tag authenticate_additional_data",
-			"hash":       "update finalize digest hexdigest",
-			"mac":        "update finalize digest hexdigest verify hexverify sign",
-			"signature":  "sign verify", "key_establishment": "encapsulate decapsulate encap_secret decap_secret",
-			"key_derivation": "derive verify hash check_needs_rehash", "key_generation": "generate_keypair",
+			"encryption": "encrypt decrypt encrypt_and_digest decrypt_and_verify encrypt_and_tag update update_into finalize finalize_with_tag authenticate_additional_data " +
+				"encrypt_at_time decrypt_at_time rotate encrypt_into decrypt_into",
+			"hash":      "update finalize digest hexdigest",
+			"mac":       "update finalize digest hexdigest verify hexverify sign unsign dumps loads sign_object unsign_object make_token check_token generate",
+			"signature": "sign verify", "key_establishment": "encapsulate decapsulate encap_secret decap_secret",
+			"key_derivation": "derive verify hash check_needs_rehash generate_password_hash check_password_hash", "key_generation": "generate_keypair",
 			derived: "encryptor decryptor public_key",
 		},
 		"java": {
@@ -29,7 +30,8 @@ var objectVerbs = func() map[string]map[string]string {
 			"hash":       "update digest doFinal", "mac": "init update doFinal",
 			"signature": "initSign initVerify update sign verify init generateSignature verifySignature", "key_establishment": "newEncapsulator newDecapsulator init doPhase generateSecret getSession",
 			"key_derivation": "generateSecret init generateBytes", "key_generation": "initialize init generateKeyPair genKeyPair generateKey",
-			derived: "getPublic getPrivate",
+			engine.KeyLoading: "init", // A key manager for TLS gets its keys after it is made.
+			derived:           "getPublic getPrivate",
 		},
 		"csharp": {
 			"encryption": "Encrypt Decrypt CreateEncryptor CreateDecryptor EncryptCbc DecryptCbc EncryptEcb DecryptEcb EncryptCfb DecryptCfb TryEncryptCbc TryDecryptCbc TryEncryptEcb TryDecryptEcb " +

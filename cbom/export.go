@@ -208,6 +208,9 @@ func componentFor(observation engine.Observation) (component, bool) {
 	if observation.Through != "" {
 		common = append(common, detail("through", observation.Through))
 	}
+	if observation.OneOfSeveral {
+		common = append(common, detail("oneOfSeveral", "true"))
+	}
 	if len(observation.Callers) != 0 {
 		var callers []string
 		for _, caller := range observation.Callers {
@@ -247,6 +250,9 @@ func componentFor(observation engine.Observation) (component, bool) {
 		}
 		return part, true
 	}
+	if engine.MethodNotNamed(observation) {
+		return withoutMethod(observation, common, place), true
+	}
 	if observation.Algorithm == "" {
 		return component{}, false
 	}
@@ -263,7 +269,7 @@ func componentFor(observation engine.Observation) (component, bool) {
 	if observation.Variant != "" {
 		common = append(common, detail("variant", observation.Variant))
 	}
-	part := component{Type: "cryptographic-asset", Ref: observation.ID, Name: observation.Algorithm, Properties: common, Evidence: place}
+	part := component{Type: "cryptographic-asset", Ref: observation.ID, Name: engine.HMACName(observation.Algorithm, observation.Purpose), Properties: common, Evidence: place}
 	switch {
 	case observation.Source == "pem_certificate", observation.Source == "der_certificate":
 		part.Crypto = &cryptoProperties{AssetType: "certificate", Certificate: &certificateProperties{
@@ -284,11 +290,42 @@ func componentFor(observation engine.Observation) (component, bool) {
 	default:
 		primitive, strength := primitiveOf(observation), strengthOf(observation)
 		part.Crypto = &cryptoProperties{AssetType: "algorithm", OID: oidOf(observation), Algorithm: &algorithmProperties{
-			Primitive: primitive, Parameter: param, Mode: observation.Mode, Padding: observation.Padding,
+			Primitive: primitive, Parameter: param, Mode: modeName(observation.Mode), Padding: observation.Padding,
 			Functions: functionsOf(observation, primitive), Classical: level(strength.classical), Quantum: level(strength.quantum),
 		}}
 	}
 	return part, true
+}
+
+// The names of entries whose method the code does not say.
+const (
+	unknownKey    = "key or certificate, method not in the code"
+	unknownMethod = "method not in the code"
+)
+
+// withoutMethod is the entry of a call that does not say which method it
+// uses. A person has to look there, so the list says where it is and why.
+func withoutMethod(item engine.Observation, common []property, place *evidence) component {
+	part := component{Type: "cryptographic-asset", Ref: item.ID, Name: unknownMethod, Evidence: place,
+		Properties: append(common, detail("methodInCode", "false"), detail("reason", item.Reason))}
+	if item.Purpose == engine.KeyLoading {
+		part.Name = unknownKey
+		part.Crypto = &cryptoProperties{AssetType: "related-crypto-material", Material: &materialProperties{Type: "unknown"}}
+		return part
+	}
+	primitive := primitiveOf(item)
+	part.Crypto = &cryptoProperties{AssetType: "algorithm", Algorithm: &algorithmProperties{Primitive: primitive, Functions: functionsOf(item, primitive)}}
+	return part
+}
+
+// modeName is a mode as CycloneDX has it. One that is not in its list, such as
+// kwp for wrapping a key, is another one there.
+func modeName(mode string) string {
+	switch mode {
+	case "", "cbc", "ecb", "ccm", "gcm", "cfb", "ofb", "ctr", "unknown":
+		return mode
+	}
+	return "other"
 }
 
 // The format of a key is certain from the way it was found.
@@ -415,8 +452,7 @@ func Build(run *engine.Run) ([]byte, error) {
 			continue
 		}
 		if engine.MethodNotNamed(entry) {
-			open++ // An entry needs a method.
-			continue
+			open++
 		}
 		if item, ok := componentFor(entry); ok {
 			if item.Crypto != nil && item.Crypto.Certificate != nil {

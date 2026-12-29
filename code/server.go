@@ -174,7 +174,7 @@ func serverDirective(work *parseWork, directive string) ([]serverFinding, bool) 
 	switch key {
 	case "sslprotocol":
 		return protocolFindings(work, value, true), true
-	case "ssl_protocols", "minprotocol", "maxprotocol", "ssl_min_protocol_version", "ssl_min_protocol", "tls-protocols", "tls_version":
+	case "ssl_protocols", "minprotocol", "maxprotocol", "ssl_min_protocol_version", "ssl_min_protocol", "tls-protocols", "tls_version", "tls-version": // MySQL takes both.
 		return protocolFindings(work, value, false), true
 	case "ssl_ciphers", "sslciphersuite", "cipherstring", "ciphersuites", "ssl-default-bind-ciphers", "ssl-default-server-ciphers":
 		return cipherFindings(openSSLRisks(work, value)), true

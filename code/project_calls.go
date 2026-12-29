@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cybrsoldier/quantum-check/engine"
@@ -554,19 +555,37 @@ func (file *projectFile) around(line int) (list []*projectFunction) {
 // spans gives the first and the last line of a function, and in further pairs
 // those of the methods that use what it puts into its object.
 func (file *projectFile) spans(function *projectFunction) [][2]int {
-	lines := func(from, to int) [2]int { return [2]int{file.line(from), file.line(max(from, to-1))} }
-	if function.builds && function.class != nil {
-		return [][2]int{lines(function.class.from, function.class.to)}
+	list := file.pieces(function)
+	for i, part := range list {
+		list[i] = [2]int{file.line(part[0]), file.line(max(part[0], part[1]-1))}
 	}
-	list := [][2]int{lines(function.from, function.to)}
+	return list
+}
+
+// pieces gives where the text of a function starts and ends.
+func (file *projectFile) pieces(function *projectFunction) [][2]int {
+	if function.builds && function.class != nil {
+		return [][2]int{{function.class.from, function.class.to}}
+	}
+	list := [][2]int{{function.from, function.to}}
 	for _, class := range file.classes {
 		if class.maker == function {
 			for _, method := range sortedMethods(class) {
-				list = append(list, lines(method.from, method.to))
+				list = append(list, [2]int{method.from, method.to})
 			}
 		}
 	}
 	return list
+}
+
+// near gives where the choices of a function are.
+func (file *projectFile) near(function *projectFunction, inside func(line int) bool) nearFunction {
+	curly := func(end int) int { return curlyIn(file.text[:min(end, len(file.text))]) }
+	near := nearFunction{inside: inside, all: curlyIn(file.text)}
+	for _, part := range file.pieces(function) {
+		near.curly = append(near.curly, [2]int{curly(part[0]), curly(part[1])})
+	}
+	return near
 }
 
 // valueUses says what a function can do with a value that names no method.
@@ -2419,6 +2438,7 @@ type callerGroup struct {
 	added   []engine.Observation // What these values show.
 	removed map[calledKey]bool
 	changed map[int]bool // The lines of both.
+	settles map[int]bool // The lines where these values say which one of several it is.
 
 	at      []callerPlace // Where the values are written.
 	calls   []callerPlace // The calls of the function itself.
@@ -2432,6 +2452,7 @@ type callerGroup struct {
 type calledFinding struct {
 	item   engine.Observation
 	groups []*callerGroup
+	others []*callerGroup // For one of several: the calls of the same function that can give any of them.
 }
 
 // calledFile is what the calls show about the findings of one file.
@@ -2486,11 +2507,16 @@ func (f *callFollower) read() {
 func (f *callFollower) readFile(file *projectFile, helpers []*projectHelper) *calledFile {
 	out := newCalledFile()
 	info := &f.s.project.files[file.at]
-	known := map[calledKey]bool{} // What was found in the file.
+	known := map[calledKey]bool{}            // What was found in the file.
+	several := map[calledKey]bool{}          // The part of it that is one of several, which each caller can settle.
+	others := map[calledKey][]*callerGroup{} // The callers that can give any of them, when another one settles it.
 	byLine := map[int][]calledKey{}
 	for list, items := range [][]engine.Observation{f.s.run.Observations, f.s.names, f.s.inventory} {
 		for i := info.found[list][0]; i < info.found[list][1]; i++ {
 			if key := keyOf(items[i]); !known[key] {
+				if items[i].OneOfSeveral {
+					several[key] = true
+				}
 				if known[key] = true; list != 1 {
 					byLine[key.line] = append(byLine[key.line], key)
 				}
@@ -2511,7 +2537,7 @@ func (f *callFollower) readFile(file *projectFile, helpers []*projectHelper) *ca
 	for _, one := range file.functions {
 		byPlace[one.from] = one
 	}
-	var before map[calledKey]bool
+	plain := f.asItIs(file)
 	for _, helper := range helpers {
 		function := byPlace[helper.place.from]
 		if function == nil {
@@ -2564,6 +2590,8 @@ func (f *callFollower) readFile(file *projectFile, helpers []*projectHelper) *ca
 				own = append(own, line)
 			}
 		}
+		var asItIs shownSet
+		var near nearFunction
 		var groups []*callerGroup
 		byValues, byUses := map[string]*callerGroup{}, map[string]*callerGroup{}
 		sets := f.given(helper, 0)
@@ -2616,26 +2644,37 @@ func (f *callFollower) readFile(file *projectFile, helpers []*projectHelper) *ca
 				}
 				if len(uses) != 0 {
 					text := withUses(file.text, uses)
-					if before == nil {
-						before = map[calledKey]bool{}
-						for _, item := range f.again(file, file.text) {
-							before[keyOf(item)] = true
-						}
+					if asItIs.keys == nil {
+						near = file.near(function, inside)
+						asItIs = plain().shows(near)
 					}
-					after, later := map[calledKey]bool{}, f.again(file, text)
+					before, after := asItIs.keys, map[calledKey]bool{}
+					later, part := f.again(file, text).read(near)
 					for _, item := range later {
 						after[keyOf(item)] = true
 					}
-					for _, line := range ownLines {
-						for _, key := range byLine[line] {
-							if before[key] && !after[key] {
-								group.removed[key], group.changed[line] = true, true
+					if !part && !asItIs.part { // Else what is not there can be what was not looked at.
+						group.settles = map[int]bool{}
+						for key := range before {
+							group.settles[key.line] = group.settles[key.line] || !after[key]
+						}
+						for key := range after {
+							group.settles[key.line] = group.settles[key.line] || !before[key]
+						}
+						for _, item := range later { // A call that leaves the value out has the default.
+							group.settles[item.Line] = group.settles[item.Line] || several[keyOf(item)] && !item.OneOfSeveral
+						}
+						for _, line := range ownLines {
+							for _, key := range byLine[line] {
+								if before[key] && !after[key] {
+									group.removed[key], group.changed[line] = true, true
+								}
 							}
 						}
 					}
 					for _, item := range later {
 						// What is only named counts when it says which method an open call uses.
-						if key := keyOf(item); !before[key] && !known[key] && inside(item.Line) && (item.Kind != engine.Named || group.changed[item.Line] || item.Line == head+1 && !function.builds && len(byLine[item.Line]) != 0) {
+						if key := keyOf(item); (several[key] && group.settles[item.Line] || !before[key] && !known[key]) && inside(item.Line) && (item.Kind != engine.Named || group.changed[item.Line] || item.Line == head+1 && !function.builds && len(byLine[item.Line]) != 0) {
 							group.added = append(group.added, item)
 						}
 					}
@@ -2672,6 +2711,27 @@ func (f *callFollower) readFile(file *projectFile, helpers []*projectHelper) *ca
 			f.left = true
 			return out
 		}
+		settled := map[calledKey]bool{}
+		for _, group := range groups {
+			for _, item := range group.added {
+				if key := keyOf(item); several[key] {
+					settled[key] = true
+				}
+			}
+		}
+		for key := range settled {
+			// A finding without a method or a size beside it has these calls already.
+			if slices.ContainsFunc(byLine[key.line], func(other calledKey) bool {
+				return other.algorithm == "" || other.algorithm == key.algorithm && other.parameter == "" && other.bits == 0 && (key.parameter != "" || key.bits != 0)
+			}) {
+				continue
+			}
+			for _, group := range groups {
+				if !group.settles[key.line] {
+					others[key] = append(others[key], group)
+				}
+			}
+		}
 		removed, counts := map[calledKey]int{}, map[calledKey]bool{}
 		for _, group := range groups {
 			for _, item := range group.added {
@@ -2702,6 +2762,13 @@ func (f *callFollower) readFile(file *projectFile, helpers []*projectHelper) *ca
 			if times == len(sets) && counts[key] && !helper.loose {
 				out.gone[key] = true
 			}
+		}
+	}
+	for key := range several {
+		if one := out.fresh[key]; one != nil { // It is there with the calls that lead to it.
+			one.others = others[key]
+			delete(out.direct, key)
+			out.gone[key] = true
 		}
 	}
 	return out
@@ -2744,13 +2811,102 @@ func plainValue(text string) bool {
 	return text == "" || isLeftOut(text) || text[0] >= '0' && text[0] <= '9' || (text[0] == '"' || text[0] == '\'' || text[0] == '`') && strings.IndexByte(text[1:], text[0]) == len(text)-2
 }
 
-// again reads a file of the project with other values in it.
-func (f *callFollower) again(file *projectFile, text []byte) []engine.Observation {
+// A readAgain is a file of the project with other values in it, and what it
+// shows before its own choices are looked at.
+type readAgain struct {
+	f       *callFollower
+	file    *projectFile
+	found   []engine.Observation
+	cloud   map[calledKey]bool
+	changed bool                // There are values of names in it.
+	choices *fileChoices        // Of the whole file.
+	by      map[string]shownSet // What it shows, by the choices that were read.
+	failed  bool                // Its choices could not be read.
+}
+
+type shownSet struct {
+	keys map[calledKey]bool
+	part bool // Not all of the choices were read, so others can be missing.
+}
+
+func (f *callFollower) again(file *projectFile, text []byte) *readAgain {
 	return f.readAs(file, text, valuesIn(f.s.ctx, text, sourceLanguage(file.name)))
 }
 
 // readAs does it with these values in the text.
-func (f *callFollower) readAs(file *projectFile, text, values []byte) []engine.Observation {
+func (f *callFollower) readAs(file *projectFile, text, values []byte) *readAgain {
+	f.s.cloud = nil
+	a := &readAgain{f: f, file: file, found: f.readOnce(file, text, values), changed: !sameText(text, values)}
+	a.cloud = f.s.cloud
+	if info := &f.s.project.files[file.at]; info.chooses {
+		language := sourceLanguage(file.name)
+		outside := &outsideNames{shared: &f.s.shared, family: sharedFamily(language), file: file.name, test: info.context != "", text: text}
+		if !f.s.shared.guarded(file.name, func() { a.choices = readChoices(withOutside(f.s.ctx, outside), values, language, f.s.choiceBounds()) }) {
+			a.choices, a.failed = nil, true
+		}
+	}
+	return a
+}
+
+// asItIs gives the file without other values, once for all of its functions.
+func (f *callFollower) asItIs(file *projectFile) func() *readAgain {
+	return sync.OnceValue(func() *readAgain { return f.again(file, file.text) })
+}
+
+// read also reads the choices, or only those that are near. What the others
+// show does not change with a value for one function. It says if there was no
+// room or no time for all of them.
+func (a *readAgain) read(near nearFunction) (found []engine.Observation, part bool) {
+	if a.choices == nil {
+		return a.found, a.failed
+	}
+	return a.with(a.choices.only(near))
+}
+
+func (a *readAgain) with(choices *fileChoices) (found []engine.Observation, part bool) {
+	shared := &a.f.s.shared
+	if !shared.guarded(a.file.name, func() {
+		chosen := a.f.s.chosenBy(choices, a.found, a.cloud, a.changed, func(content []byte) []engine.Observation { return a.f.readOnce(a.file, content, content) })
+		if chosen.gap != noGap {
+			shared.leaves(a.file.name, chosen.gap)
+		}
+		counted, listed, named, _ := chosen.apply(splitInventory(a.found))
+		found, part = slices.Concat(counted, listed, named), chosen.part
+	}) {
+		return a.found, true
+	}
+	return found, part
+}
+
+// shows gives the same as a set. Functions with the same choices share it.
+func (a *readAgain) shows(near nearFunction) shownSet {
+	var choices *fileChoices
+	var name strings.Builder
+	if a.choices != nil {
+		choices = a.choices.only(near)
+		for _, site := range choices.sites {
+			fmt.Fprintf(&name, "%d ", site.start)
+		}
+	}
+	if set, known := a.by[name.String()]; known {
+		return set
+	}
+	items, part := a.found, a.failed
+	if choices != nil {
+		items, part = a.with(choices)
+	}
+	set := shownSet{make(map[calledKey]bool, len(items)), part}
+	for _, item := range items {
+		set.keys[keyOf(item)] = true
+	}
+	if a.by == nil {
+		a.by = map[string]shownSet{}
+	}
+	a.by[name.String()] = set
+	return set
+}
+
+func (f *callFollower) readOnce(file *projectFile, text, values []byte) []engine.Observation {
 	s, language := f.s, sourceLanguage(file.name)
 	limit := s.options.MaxFindings
 	var found, more []engine.Observation
@@ -2761,6 +2917,8 @@ func (f *callFollower) readAs(file *projectFile, text, values []byte) []engine.O
 		found, _, _ = s.scanScript(values, limit)
 		found, _ = s.withMoreScript(values, found, limit)
 		more = s.options.Rules.scan(s.ctx, "javascript", values, limit)
+	case language == "python":
+		found, _, _ = boundedSource(withPythonFile(s.ctx, s.python, file.name), language)(values, limit)
 	default:
 		found, _, _ = boundedSource(s.ctx, language)(values, limit)
 	}
@@ -2775,10 +2933,14 @@ func (f *callFollower) report(shown map[int]*calledFile) {
 	var counted, listed, named []engine.Observation
 	countedAt, listedAt := 0, 0
 	left := 0
+	settled := map[int]bool{} // Names of a choice that are there with the calls that lead to them.
 	for at := range s.project.files {
 		info, file := &s.project.files[at], shown[at]
 		if file == nil {
 			continue
+		}
+		for i := info.found[1][0]; i < info.found[1][1]; i++ {
+			settled[i] = s.names[i].OneOfSeveral && file.gone[keyOf(s.names[i])]
 		}
 		counted = append(counted, s.run.Observations[countedAt:info.found[0][0]]...)
 		listed = append(listed, s.inventory[listedAt:info.found[2][0]]...)
@@ -2791,14 +2953,23 @@ func (f *callFollower) report(shown map[int]*calledFile) {
 			one := file.fresh[key]
 			item := one.item
 			item.Locator = s.locator(info.name)
-			if callers := placesIn(one.groups, func(group *callerGroup) *[]callerPlace { return &group.at }); len(callers) != 0 {
-				f.lists(&item, callers)
-			} else if callers := placesIn(one.groups, func(group *callerGroup) *[]callerPlace { return &group.open }); len(callers) != 0 {
+			callers := placesIn(one.groups, func(group *callerGroup) *[]callerPlace { return &group.at })
+			if len(callers) == 0 {
+				callers = placesIn(one.groups, func(group *callerGroup) *[]callerPlace { return &group.open })
+			}
+			// When a mark takes out all of these, others can still give this one.
+			if len(callers) == 0 {
+				callers = placesIn(one.others, func(group *callerGroup) *[]callerPlace { return &group.calls })
+			}
+			if len(callers) == 0 {
+				callers = placesIn(one.others, func(group *callerGroup) *[]callerPlace { return &group.open })
+			}
+			if len(callers) != 0 {
 				f.lists(&item, callers)
 			} else if len(one.groups) == 0 {
 				f.lists(&item, placesIn(file.direct[key], func(group *callerGroup) *[]callerPlace { return &group.calls }))
 			} else {
-				f.lists(&item, placesIn(one.groups, func(group *callerGroup) *[]callerPlace { return &group.ignored }))
+				f.lists(&item, placesIn(slices.Concat(one.groups, one.others), func(group *callerGroup) *[]callerPlace { return &group.ignored }))
 				if mark := one.groups[0].mark; !item.Ignored {
 					item.Ignored, item.IgnoredBy, item.IgnoreReason, item.IgnoreUntil = true, mark.by, mark.reason, mark.until
 				}
@@ -2812,15 +2983,18 @@ func (f *callFollower) report(shown map[int]*calledFile) {
 				where := s.facts(info.name)
 				where.read(s.ctx, source.content, false, fresh)
 				for i := range fresh {
+					chosen := fresh[i].Choice != nil
 					where.annotate(&fresh[i])
 					if len(file.fresh[file.order[i]].groups) == 0 {
 						continue // It is one of the line itself.
 					}
-					fresh[i].MatchKey = engine.GivenBy(fresh[i])
+					if !chosen { // Else it is there already.
+						fresh[i].MatchKey = engine.GivenBy(fresh[i])
+					}
 					for _, list := range [][]engine.Observation{s.run.Observations[info.found[0][0]:info.found[0][1]], s.inventory[info.found[2][0]:info.found[2][1]]} {
 						for _, item := range list { // What the line shows without the callers.
 							if item.Line == fresh[i].Line && (fresh[i].LineKey == "" || item.Algorithm == fresh[i].Algorithm) {
-								fresh[i].LineKey = item.MatchKey
+								fresh[i].LineKey = cmp.Or(item.LineKey, item.MatchKey)
 							}
 						}
 					}
@@ -2866,6 +3040,23 @@ func (f *callFollower) report(shown map[int]*calledFile) {
 			item.ObservedAt, item.Risks = time.Now().UTC(), engine.Risks(item)
 			counted = append(counted, item)
 		}
+		for _, item := range info.moved { // When no call of the project leads to it, it stays where it was.
+			same := func(one engine.Observation) bool {
+				return one.Algorithm == item.Algorithm && one.Parameter == item.Parameter && one.Bits == item.Bits
+			}
+			switch {
+			case slices.ContainsFunc(counted[first:], same) || slices.ContainsFunc(listed[firstListed:], same):
+			case item.Kind == engine.Inventory:
+				listed = append(listed, item)
+			case item.Kind == engine.Named:
+				named = append(named, item)
+			case len(counted)+len(s.run.Observations)-countedAt >= s.options.MaxFindings:
+				left++
+			default:
+				item.ObservedAt, item.Risks = time.Now().UTC(), engine.Risks(item)
+				counted = append(counted, item)
+			}
+		}
 		byLine := func(a, b engine.Observation) int { return cmp.Compare(a.Line, b.Line) }
 		slices.SortStableFunc(counted[first:], byLine)
 		slices.SortStableFunc(listed[firstListed:], byLine)
@@ -2881,14 +3072,18 @@ func (f *callFollower) report(shown map[int]*calledFile) {
 	for place, groups := range f.writtenAt {
 		spots[placeOfLine(s.locator(s.project.files[place.file].name), place.line)] = groups
 	}
-	s.names = slices.DeleteFunc(s.names, func(item engine.Observation) bool {
-		return item.Line > 0 && slices.ContainsFunc(spots[placeOfLine(item.Locator, item.Line)], func(group *callerGroup) bool {
+	kept := s.names[:0]
+	for i, item := range s.names {
+		used := item.Line > 0 && slices.ContainsFunc(spots[placeOfLine(item.Locator, item.Line)], func(group *callerGroup) bool {
 			return slices.ContainsFunc(group.added, func(one engine.Observation) bool {
 				return one.Algorithm == item.Algorithm && one.Parameter == item.Parameter && (item.Purpose == "unknown" || item.Purpose == one.Purpose)
 			})
 		})
-	})
-	s.names = append(s.names, named...)
+		if !settled[i] && !used {
+			kept = append(kept, item)
+		}
+	}
+	s.names = append(kept, named...)
 	f.listCallers()
 }
 

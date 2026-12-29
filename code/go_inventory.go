@@ -79,6 +79,7 @@ var goInventory = func() map[string]sourceRule {
 	add("crypto/x509", "ParsePKCS8PrivateKey ParsePKIXPublicKey", byKey(engine.KeyLoading))
 	add("crypto/x509", "CreateCertificate CreateCertificateRequest CreateRevocationList", byKey("signature"))
 	add("crypto/x509", "EncryptPEMBlock DecryptPEMBlock", chosen("encryption"))
+	add("crypto/x509", "SystemCertPool", byKey(engine.KeyLoading))
 	add("crypto/cipher", "NewGCM NewGCMWithNonceSize NewGCMWithTagSize NewGCMWithRandomNonce", chosen("encryption").in("gcm"))
 	add("crypto/cipher", "NewCBCEncrypter NewCBCDecrypter", chosen("encryption").in("cbc"))
 	add("crypto/cipher", "NewCTR", chosen("encryption").in("ctr"))
@@ -91,6 +92,7 @@ var goInventory = func() map[string]sourceRule {
 
 	goLibraries(add)
 	goCurves(add)
+	goWhole(add)
 	for name, size := range map[string]int{"P224": 224, "P256": 256, "P384": 384, "P521": 521} {
 		add("crypto/elliptic", name, curveNamed("P-"+name[1:], size))
 		add("filippo.io/nistec", "New"+name+"Point", curveNamed("P-"+name[1:], size))
@@ -114,6 +116,8 @@ func goHMAC(call *ast.CallExpr, imports map[string]string, hidden map[string]boo
 				if name := goHashes[path+"."+hash.Sel.Name]; name != "" {
 					return listed("HMAC-"+name, "mac")
 				}
+			} else if rule, known := goHashName(hash.X, imports); known && rule.listed() && !hidden["crypto"] { // crypto.SHA256.New
+				return listed("HMAC-"+rule.algorithm, "mac")
 			}
 		}
 	}

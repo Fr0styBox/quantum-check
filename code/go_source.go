@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -185,8 +186,11 @@ func scanGoSource(ctx context.Context, content []byte, limit int) ([]engine.Obse
 	curved := map[ast.Node]bool{}   // A curve that is part of a call with a finding of its own.
 	outer := map[ast.Expr]string{}  // What the call around a size such as mldsa.MLDSA65() is for.
 	compared := map[ast.Expr]bool{} // A size after case or beside == is only a name.
+	labels := map[ast.Expr]bool{}   // And so is the key of a table: map[uint]string{pkcs11.CKM_ECDSA: "ECDSA"}.
 	blocks := map[string]bool{}     // Names that got their last value from aes.NewCipher.
 	made := map[ast.Expr]sourceRule{}
+	var lists map[string]bool // See goLists.
+	certificates := slices.Contains(slices.Collect(maps.Values(imports)), "crypto/x509")
 	ast.Inspect(file, func(node ast.Node) bool {
 		if overflow || ctx.Err() != nil {
 			return false
@@ -199,6 +203,14 @@ func scanGoSource(ctx context.Context, content []byte, limit int) ([]engine.Obse
 				rule, known = goChoice(name, imports)
 			}
 			if known {
+				line := fset.PositionFor(name.Pos(), false).Line
+				if labels[name] {
+					if len(inventory) <= limit {
+						rule.result, rule.reason = engine.Unknown, engine.NamedReason
+						inventory = append(inventory, rule.observation("go", line))
+					}
+					return true
+				}
 				if hidden[pkg.Name] {
 					rule.result, rule.reason = engine.Unknown, twoMeanings
 				}
@@ -206,7 +218,7 @@ func scanGoSource(ctx context.Context, content []byte, limit int) ([]engine.Obse
 					overflow = true
 					return false
 				}
-				found = append(found, rule.observation("go", fset.PositionFor(name.Pos(), false).Line))
+				found = append(found, rule.observation("go", line))
 			}
 			return true
 		}
@@ -224,6 +236,10 @@ func scanGoSource(ctx context.Context, content []byte, limit int) ([]engine.Obse
 			for _, value := range outside.List {
 				compared[value] = true
 			}
+		case *ast.KeyValueExpr:
+			labels[outside.Key] = true
+		case *ast.IndexExpr: // names[pkcs11.CKM_ECDSA] = "ECDSA"
+			labels[outside.Index] = true
 		case *ast.BinaryExpr:
 			if outside.Op == token.EQL || outside.Op == token.NEQ {
 				compared[outside.X], compared[outside.Y] = true, true
@@ -237,8 +253,23 @@ func scanGoSource(ctx context.Context, content []byte, limit int) ([]engine.Obse
 		if !ok {
 			return true
 		}
+		if sel.Sel.Name == "AppendCertsFromPEM" && len(call.Args) == 1 && certificates { // pool.AppendCertsFromPEM(pem)
+			if len(inventory) <= limit {
+				inventory = append(inventory, byKey(engine.KeyLoading).observation("go", fset.PositionFor(call.Pos(), false).Line))
+			}
+			return true
+		}
 		if name, is := sel.X.(*ast.SelectorExpr); is { // digest.Canonical.Digester()
-			if rule, known := goDigest(name, sel.Sel.Name, imports); known && len(inventory) <= limit {
+			if rule, known := goDigest(name, sel.Sel.Name, imports); known && !rule.listed() { // crypto.MD5.New()
+				if len(found) == limit {
+					overflow = true
+					return false
+				}
+				if made[call] = rule; hidden[name.X.(*ast.Ident).Name] {
+					rule.reason = twoMeanings
+				}
+				found = append(found, rule.observation("go", fset.PositionFor(call.Pos(), false).Line))
+			} else if known && len(inventory) <= limit {
 				rule.unsure = hidden[name.X.(*ast.Ident).Name]
 				inventory = append(inventory, rule.observation("go", fset.PositionFor(call.Pos(), false).Line))
 			}
@@ -317,11 +348,22 @@ func scanGoSource(ctx context.Context, content []byte, limit int) ([]engine.Obse
 					rule = listed("AES", "encryption").in(rule.mode)
 				}
 			}
+			if path == "golang.org/x/crypto/xts" {
+				rule = goBlockCipher(rule, call, imports)
+			}
 			if sel.Sel.Name == "DHKEM" && len(call.Args) == 1 && goPackage(call.Args[0], imports) == "crypto/ecdh" {
 				return true // DHKEM(ecdh.X25519()) is one finding, with its curve.
 			}
-			if goMayBePlain[path+"."+sel.Sel.Name] && goLastIsNil(call) {
+			if goMayBePlain[path+"."+sel.Sel.Name] && goLastIsNil(call) || rule.wraps && goInside(call, imports) {
 				return true
+			}
+			if strings.Contains(path, "/go-jose/v4") && strings.HasPrefix(sel.Sel.Name, "Parse") {
+				if lists == nil {
+					lists = goLists(file)
+				}
+				if goListed(call, sel.Sel.Name, lists) {
+					return true // The methods in the list have findings of their own.
+				}
 			}
 			if strings.HasSuffix(sel.Sel.Name, "Custom") && slices.Contains(goOneTimePaths, path) {
 				rule = goOneTime(call)
@@ -440,6 +482,9 @@ func goMACHash(call *ast.CallExpr, imports map[string]string, hidden map[string]
 	if !ok || hash.Sel.Name != "New" {
 		return ""
 	}
+	if rule, known := goHashName(hash.X, imports); known && !rule.listed() && rule.algorithm != "MD4" { // crypto.SHA1.New
+		return rule.algorithm
+	}
 	pkg, ok := hash.X.(*ast.Ident)
 	if !ok || hidden[pkg.Name] {
 		return ""
@@ -486,7 +531,7 @@ func goKeySize(rule sourceRule, call *ast.CallExpr, imports map[string]string) s
 	}
 	switch rule.algorithm {
 	case "RSA":
-		if size, ok := call.Args[len(call.Args)-1].(*ast.BasicLit); ok && size.Kind == token.INT {
+		if size, ok := call.Args[goSizeAt(call)].(*ast.BasicLit); ok && size.Kind == token.INT {
 			rule.bits = keySize(size.Value)
 		}
 	case "ECC":
@@ -503,6 +548,21 @@ func goKeySize(rule sourceRule, call *ast.CallExpr, imports map[string]string) s
 		}
 	}
 	return rule
+}
+
+// goSizeAt is the argument of a function for RSA keys that is the size: the last
+// one in most libraries, as in rsa.GenerateKey(random, 2048).
+func goSizeAt(call *ast.CallExpr) int {
+	at := len(call.Args) - 1
+	if name, is := goCalled(call).(*ast.SelectorExpr); is {
+		switch name.Sel.Name {
+		case "GenerateRSAKeyWithExponent", "GenerateRSAKeyPair": // (2048, 65537), (2048, random)
+			at = 0
+		case "GenerateRSAKeyWithPrimes": // (name, email, 2048, ...)
+			at = min(at, 2)
+		}
+	}
+	return at
 }
 
 // goDeclared finds imported names that the file also gives to a value.

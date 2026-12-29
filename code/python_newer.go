@@ -3,6 +3,7 @@
 package code
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/cybrsoldier/quantum-check/engine"
@@ -16,6 +17,10 @@ const curveBN = "BN254" // Also called bn128 and alt_bn128.
 // connectsTLS is a connection whose version and methods the library chooses.
 // It is listed and never counts, like SSH.
 var connectsTLS = listed("TLS", "key_establishment")
+
+// loadsForTLS is the rule for a call that takes the keys or the trusted
+// certificates of such a connection.
+var loadsForTLS = listed("TLS", engine.KeyLoading)
 
 // accountKey is a key of a Google service account. The library google-auth signs with
 // it by RSASSA-PKCS1-v1_5 and SHA-256.
@@ -78,7 +83,10 @@ func addPythonNewer(add func(module, names string, rule sourceRule)) {
 		agreesOn(curveRistretto))
 
 	// Calls that take a version, such as ssl.SSLContext, are read with the settings for TLS.
-	add("ssl.", "create_default_context", connectsTLS)
+	add("ssl.", "create_default_context _create_unverified_context _create_stdlib_context _create_default_https_context wrap_socket SSLContext", connectsTLS)
+	add("OpenSSL.SSL.", "Context Connection", connectsTLS)
+	add("", "urllib3.HTTPSConnectionPool urllib3.connectionpool.HTTPSConnectionPool", connectsTLS)
+	add("OpenSSL.crypto.", "load_pkcs12", byKey(engine.KeyLoading))
 	add("", "smtplib.SMTP_SSL imaplib.IMAP4_SSL poplib.POP3_SSL ftplib.FTP_TLS http.client.HTTPSConnection", connectsTLS.wrapping())
 	add("", "smtplib.SMTP imaplib.IMAP4", sourceRule{}) // They have starttls, see startsTLS.
 
@@ -111,6 +119,7 @@ func addPythonNewer(add func(module, names string, rule sourceRule)) {
 	add("jwt.api_jwt.", "encode decode decode_complete", byKey("signature"))
 	add("jwt.algorithms.", "RSAAlgorithm.from_jwk", atRisk("RSA", "", "", "").loaded())
 	add("jwt.algorithms.", "ECAlgorithm.from_jwk", atRisk("ECC", "", "", "").loaded())
+	addPythonWhole(add)
 }
 
 // ristrettoCalls are the functions of libsodium for the group ristretto255,
@@ -125,6 +134,10 @@ func pythonNewer(path string, arguments []sourceArgument) ([]sourceRule, bool) {
 	switch path {
 	case "smtplib.SMTP", "imaplib.IMAP4":
 		return nil, true
+	case "ssl.SSLContext", "ssl.wrap_socket", "OpenSSL.SSL.Context":
+		return nil, slices.ContainsFunc(arguments, namesVersion) // The settings for TLS show the version.
+	case "cryptography.fernet.Fernet":
+		return []sourceRule{listed("AES", "encryption").in("cbc").sizedAs(128), listed("HMAC-SHA-256", "mac")}, true
 	case "spake2.SPAKE2_A", "spake2.SPAKE2_B":
 		return spakeGroup(arguments, 3), true
 	case "spake2.SPAKE2_Symmetric":
@@ -197,6 +210,23 @@ func spakeGroup(arguments []sourceArgument, place int) []sourceRule {
 		return []sourceRule{diffieHellman(keySize(strings.TrimPrefix(text, "Params")))}
 	}
 	return []sourceRule{chosen("key_establishment")}
+}
+
+// namesVersion says if an argument is one version of TLS, as in
+// ssl.PROTOCOL_TLSv1_2 and SSL.TLSv1_METHOD, and not every one that both sides have.
+func namesVersion(argument sourceArgument) bool {
+	return strings.Contains(argument.text, "TLSv1") || strings.Contains(argument.text, "SSLv2") && !strings.Contains(argument.text, "SSLv23") ||
+		strings.Contains(argument.text, "SSLv3")
+}
+
+// contextLoads are the methods of an SSLContext, and of the one of pyOpenSSL,
+// that read a key or certificates from a file.
+var contextLoads = wordSet("load_cert_chain load_verify_locations load_default_certs use_privatekey_file use_certificate_file use_certificate_chain_file")
+
+// loadsForTLS says if a call is context.load_cert_chain(...) in a file that
+// imports the library for TLS.
+func (s *boundSource) loadsForTLS(name, end string) bool {
+	return s.secures && contextLoads[end] && len(name) != len(end) && !strings.HasPrefix(name, "self."+end) && !strings.HasPrefix(name, "super.")
 }
 
 // startsTLS says if a call is server.starttls() in a file that imports a

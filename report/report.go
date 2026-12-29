@@ -233,6 +233,9 @@ func writeFinding(output *bytes.Buffer, run *engine.Run, observation engine.Obse
 	if observation.Through != "" {
 		note += " · through the call in " + observation.Through
 	}
+	if chosen := chosenNote(observation); chosen != "" {
+		note += " · " + chosen
+	}
 	if observation.RuleSource != "" {
 		note += " · " + ruleNote(observation)
 	}
@@ -316,11 +319,26 @@ func calledWords(item engine.Observation) string {
 	return " (" + strings.ToLower(words[:1]) + words[1:] + ")"
 }
 
-// givenSize is the size, the curve or the version that the callers give.
+// givenSize is the size, the curve or the version that the callers give. What
+// the code chooses is no word about its callers.
 func givenSize(item engine.Observation) string {
-	switch {
-	case item.LineKey == "":
+	if item.LineKey == "" || item.OneOfSeveral {
 		return ""
+	}
+	return sizeWords(item)
+}
+
+// chosenSentence is chosenNote as a sentence of its own, without the dot.
+func chosenSentence(item engine.Observation) string {
+	note := chosenNote(item)
+	if note == "" {
+		return ""
+	}
+	return strings.ToUpper(note[:1]) + note[1:]
+}
+
+func sizeWords(item engine.Observation) string {
+	switch {
 	case item.Algorithm == "TLS" || item.Algorithm == "legacy TLS":
 		if version := item.ProtocolVersion; version != "" && version[0] >= '0' && version[0] <= '9' {
 			return "TLS " + version
@@ -332,6 +350,21 @@ func givenSize(item engine.Observation) string {
 		return fmt.Sprintf("%d bits", item.Bits)
 	}
 	return ""
+}
+
+const oneOfSeveral = "one of several that the code can choose"
+
+// chosenNote says that the code can choose this method, and others: "one of
+// several that the code can choose, with 1024 bits".
+func chosenNote(item engine.Observation) string {
+	if !item.OneOfSeveral {
+		return ""
+	}
+	note := oneOfSeveral
+	if size := sizeWords(item); size != "" {
+		note += ", with " + size
+	}
+	return note
 }
 
 // ruleNote says that a finding is from the rules of somebody else.

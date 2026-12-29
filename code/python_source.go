@@ -110,7 +110,9 @@ var pythonCurvePlace = map[string]int{
 	pythonAsymmetric + "ec.EllipticCurvePublicNumbers":                2,
 	"ecdsa.VerifyingKey.from_public_key_recovery":                     2,
 	"ecdsa.VerifyingKey.from_public_key_recovery_with_digest":         2,
-	"ecdsa.ECDH": 0,
+	"ecdsa.ECDH": 0, "ecdsa.ecdh.ECDH": 0,
+	"ecdsa.SigningKey.from_string": 1, "ecdsa.SigningKey.from_secret_exponent": 1, "ecdsa.VerifyingKey.from_string": 1, "ecdsa.VerifyingKey.from_public_point": 1,
+	"ecdsa.keys.SigningKey.from_string": 1, "ecdsa.keys.SigningKey.from_secret_exponent": 1, "ecdsa.keys.VerifyingKey.from_string": 1, "ecdsa.keys.VerifyingKey.from_public_point": 1,
 }
 
 func pythonRules(path string, arguments []sourceArgument) []sourceRule {
@@ -375,19 +377,22 @@ func (s *boundSource) pythonImport(word string) bool {
 			path, _, _ := s.dotted(first)
 			if s.acceptWord("as") {
 				if s.peek().kind == wordToken {
-					s.bind(s.word(s.next()), path)
+					if local, whole := s.word(s.next()), s.ownFirst(path); s.library(whole) || !s.bindOwn(local, moduleImport{module: path}) {
+						s.bind(local, whole)
+					}
 				}
 			} else {
-				s.bind(s.word(first), s.word(first))
+				s.bind(s.word(first), s.ownFirst(s.word(first)))
 			}
 			if !s.accept(',') {
 				break
 			}
 		}
 	case "from":
-		module := ""
+		module, dots := "", 0
 		for s.accept('.') {
 			module = "."
+			dots++
 		}
 		if s.peek().kind == wordToken {
 			if token := s.peek(); s.word(token) != "import" {
@@ -395,11 +400,17 @@ func (s *boundSource) pythonImport(word string) bool {
 				module += path
 			}
 		}
+		if dots == 0 {
+			module = s.ownFirst(module)
+		}
 		if !s.acceptWord("import") {
 			return true
 		}
 		if s.accept('*') {
 			s.bindAll(module)
+			if !s.library(module) {
+				s.bindAllOwn(moduleImport{dots: dots, module: strings.TrimPrefix(module, ".")})
+			}
 			return true
 		}
 		s.accept('(')
@@ -411,7 +422,9 @@ func (s *boundSource) pythonImport(word string) bool {
 				local = s.word(s.next())
 			}
 			s.bare = append(s.bare, bareWord{name: local, start: token.start}) // from keys import key
-			s.bind(local, within(module, name))
+			if whole := within(module, name); s.library(whole) || !s.bindOwn(local, moduleImport{dots, strings.TrimPrefix(module, "."), name}) {
+				s.bind(local, whole)
+			}
 			if !s.accept(',') {
 				break
 			}

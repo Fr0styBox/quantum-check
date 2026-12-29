@@ -117,6 +117,10 @@ func TestAlgorithmFields(t *testing.T) {
 		{engine.Observation{Algorithm: "AES", Variant: "SIV", Purpose: "encryption"}, "ae keygen,encrypt,decrypt,tag - - -"},
 		{engine.Observation{Algorithm: "AES", Mode: "gcm", Purpose: "unknown"}, "ae keygen,encrypt,decrypt,tag - - -"},
 		{engine.Observation{Algorithm: "AES", Mode: "cbc", Padding: "pkcs5", Purpose: "unknown"}, "block-cipher keygen,encrypt,decrypt - - -"},
+		{engine.Observation{Algorithm: "TLS PRF", Purpose: "key_derivation"}, "kdf keyderive - - -"},
+		{engine.Observation{Algorithm: "MDC-2", Purpose: "hash"}, "hash digest - - -"},
+		{engine.Observation{Algorithm: "KangarooTwelve", Purpose: "hash"}, "xof digest - - -"},
+		{engine.Observation{Algorithm: "CMAC", Purpose: "unknown"}, "mac tag - - -"},
 		{engine.Observation{Algorithm: "asymmetric key", Purpose: "unknown"}, "unknown - - - -"},
 	} {
 		tc.item.Source, tc.item.Locator, tc.item.Line = "go_source", "a.go", 7
@@ -303,5 +307,76 @@ func TestCountFields(t *testing.T) {
 	}
 	if _, err := CountFields([]byte("{")); err == nil {
 		t.Error("broken file was read")
+	}
+}
+
+// A mode that is not in the list of CycloneDX would make the file invalid.
+func TestModesInTheList(t *testing.T) {
+	for mode, want := range map[string]string{"gcm": "gcm", "": "", "kwp": "other", "xts": "other"} {
+		doc := buildOne(t, engine.Observation{Source: "python_source", Algorithm: "AES", Mode: mode, Locator: "a.py", Line: 1, Purpose: "key_generation", Result: engine.Unknown})
+		found := false
+		for _, entry := range doc.Components {
+			if entry.Crypto != nil && entry.Crypto.Algorithm != nil {
+				found = true
+				if entry.Crypto.Algorithm.Mode != want {
+					t.Errorf("%q is %q, want %q", mode, entry.Crypto.Algorithm.Mode, want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%q has no method", mode)
+		}
+	}
+}
+
+func TestNameOfAnHMAC(t *testing.T) {
+	doc := buildOne(t, engine.Observation{Source: "python_source", Kind: "INFERRED", Algorithm: "SHA-1", Purpose: "mac", Locator: "My App/a.py", Line: 2, Result: engine.AtRisk},
+		engine.Observation{Source: "python_source", Kind: "INFERRED", Algorithm: "SHA-1", Purpose: "signature", Locator: "a.py", Line: 3, Result: engine.AtRisk})
+	if len(doc.Components) != 2 || doc.Components[0].Name != "HMAC-SHA-1" || doc.Components[1].Name != "SHA-1" {
+		t.Errorf("%+v", doc.Components)
+	}
+}
+
+// A call that does not say its method is in the list too, with its place and
+// what to look at there.
+func TestCallsWithoutAMethod(t *testing.T) {
+	call := func(purpose, reason string) engine.Observation {
+		return engine.Observation{Source: "go_source", Kind: engine.Inventory, Purpose: purpose, Locator: "a.go", Line: 7, Result: engine.Unknown, Reason: reason}
+	}
+	for _, tc := range []struct {
+		item             engine.Observation
+		name, kind, more string
+	}{
+		{call(engine.KeyLoading, engine.KeyReason), unknownKey, "related-crypto-material", "unknown"},
+		{call("signature", engine.KeyReason), unknownMethod, "algorithm", "signature keygen,sign,verify"},
+		{call("hash", engine.ChosenReason), unknownMethod, "algorithm", "hash digest"},
+		{call("mac", engine.ChosenReason), unknownMethod, "algorithm", "mac tag"},
+		{call("key_derivation", engine.ChosenReason), unknownMethod, "algorithm", "kdf keyderive"},
+		{call("encryption", engine.OtherNameReason), unknownMethod, "algorithm", "unknown "},
+	} {
+		doc := buildOne(t, tc.item)
+		if len(doc.Components) != 1 {
+			t.Fatalf("%s: %d entries", tc.item.Purpose, len(doc.Components))
+		}
+		entry := doc.Components[0]
+		more := ""
+		if entry.Crypto.Material != nil {
+			more = entry.Crypto.Material.Type
+		} else {
+			more = entry.Crypto.Algorithm.Primitive + " " + strings.Join(entry.Crypto.Algorithm.Functions, ",")
+		}
+		if entry.Name != tc.name || entry.Crypto.AssetType != tc.kind || more != tc.more {
+			t.Errorf("%s: %s, %s, %s", tc.item.Purpose, entry.Name, entry.Crypto.AssetType, more)
+		}
+		if place := entry.Evidence.Occurrences; len(place) != 1 || place[0] != (occurrence{"a.go", 7}) {
+			t.Errorf("%+v", place)
+		}
+		if !slices.Contains(entry.Properties, detail("reason", tc.item.Reason)) || !slices.Contains(doc.Properties, detail("methodNotInCode", "1")) {
+			t.Errorf("%+v %+v", entry.Properties, doc.Properties)
+		}
+	}
+	// A finding that no version explained is still left out.
+	if doc := buildOne(t, engine.Observation{Source: "c_source", Kind: "INFERRED", Purpose: "signature", Locator: "b.c", Line: 4, Result: engine.Unknown}); len(doc.Components) != 0 {
+		t.Errorf("%+v", doc.Components)
 	}
 }

@@ -4,6 +4,7 @@ package code
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/cybrsoldier/quantum-check/engine"
@@ -31,12 +32,15 @@ var cHeaders = []struct{ header, library string }{
 	{"xmss.h", "xmss-reference"}, // The code beside RFC 8391.
 	{"bcrypt.h", "windows"}, {"ncrypt.h", "windows"}, {"wincrypt.h", "windows"}, {"windows.h", "windows"},
 	{"dpapi.h", "windows"}, {"wintrust.h", "windows"}, {"softpub.h", "windows"}, {"cryptuiapi.h", "windows"},
+	{"schannel.h", schannel}, {"schnlsp.h", schannel}, // The TLS of Windows. They bring wincrypt.h too.
 	{"commoncrypto/", "apple"},
 	{"gcrypt.h", "gcrypt"}, {"gnutls/", "gnutls"}, {"nettle/", "nettle"},
 	{"argon2.h", "argon2"}, {"blake3.h", "blake3"},
 	{"wolfssl/ssl.h", "wolfssl"},
 	{"qc3cci.h", "ibmi"},                               // The cryptographic services of IBM i.
 	{"sshkey.h", "openssh"}, {"authfile.h", "openssh"}, // The key functions of OpenSSH, in its own code.
+	{"libssh/", "libssh"}, {"libssh2.h", "libssh2"},
+	{"pkcs11-helper-1.0/", "pkcs11-helper"},
 }
 
 // nettleKeys says which headers of Nettle have the functions that start with a
@@ -93,6 +97,7 @@ func cLibrary(header string) string {
 //	gcipher  a cipher with its mode right after it, as in libgcrypt
 //	cipherkey  a cipher with the key and its size after it
 //	short    1 for the shorter hash, such as SHA-224 and not SHA-256
+//	package  what a connection of Windows uses, as in UNISP_NAME for TLS
 type cCall struct {
 	library string
 	rule    sourceRule
@@ -179,7 +184,7 @@ var cCalls = func() map[string]cCall {
 	openssl("EVP_PKEY_sign_init EVP_PKEY_sign_init_ex EVP_PKEY_verify_init EVP_PKEY_verify_init_ex EVP_SignFinal EVP_VerifyFinal", cKeySigns, "", 0)
 	openssl("EVP_PKEY_encrypt_init EVP_PKEY_encrypt_init_ex EVP_PKEY_decrypt_init EVP_PKEY_decrypt_init_ex", cKeyEncrypts, "", 0)
 	openssl("EVP_SealInit EVP_OpenInit", cRSAEncrypts, "", 0)
-	openssl("EVP_PKEY_derive_init", cKeyAgrees, "", 0)
+	openssl("EVP_PKEY_derive_init", cKeyAgrees, "derives", 0)
 	openssl("EVP_DigestSignInit EVP_DigestSignInit_ex EVP_DigestVerifyInit EVP_DigestVerifyInit_ex", cKeySigns, "signing", 2)
 	openssl("MD5 MD5_Init EVP_md5 EVP_md5_sha1", hashRule("MD5"), "", 0)
 	openssl("SHA1 SHA1_Init EVP_sha1", hashRule("SHA-1"), "", 0)
@@ -249,7 +254,8 @@ var cCalls = func() map[string]cCall {
 	wolf("wc_RsaPSS_Sign wc_RsaPSS_Sign_ex wc_RsaPSS_Verify wc_RsaPSS_Verify_ex", cRSASigns.padded(paddingPSS), "hash", 4)
 	wolf("wc_RsaPSS_VerifyInline wc_RsaPSS_VerifyInline_ex", cRSASigns.padded(paddingPSS), "hash", 3)
 	wolf("wc_RsaPublicEncrypt wc_RsaPrivateDecrypt wc_RsaPrivateDecryptInline", cRSAEncrypts.padded(paddingPKCS1), "", 0)
-	wolf("wc_RsaPublicEncrypt_ex wc_RsaPrivateDecrypt_ex", cRSAEncrypts, "", 0)
+	wolf("wc_RsaPublicEncrypt_ex", cRSAEncrypts, "padding", 6)
+	wolf("wc_RsaPrivateDecrypt_ex", cRSAEncrypts, "padding", 5)
 	wolf("wc_RsaPrivateKeyDecode wc_RsaPublicKeyDecode", cKey("RSA", engine.KeyLoading)[0], "", 0)
 	wolf("wc_DsaPrivateKeyDecode wc_DsaPublicKeyDecode", cKey("DSA", engine.KeyLoading)[0], "", 0)
 	wolf("wc_ecc_make_key", cCurveKey, "bytes", 1)
@@ -363,6 +369,7 @@ var cCalls = func() map[string]cCall {
 	add("apple", "CCHmacInit", cMAC, "hash", 1)
 	add("apple", "CCCrypt CCCryptorCreate CCCryptorCreateFromData", cFromArguments, "applecipher", 1)
 	addCInventory(calls)
+	addMoreC(calls)
 	return calls
 }()
 
@@ -401,7 +408,7 @@ var sodiumCalls = func() map[string]sourceRule {
 // cKey is what the kind of a key shows, as in EVP_PKEY_RSA, MBEDTLS_PK_ECKEY
 // or "X25519". Without a purpose, the key decides what it is for.
 func cKey(name, purpose string) []sourceRule {
-	for _, start := range []string{"EVP_PKEY_", "MBEDTLS_PK_", "GNUTLS_PK_", "NID_"} {
+	for _, start := range []string{"EVP_PKEY_", "MBEDTLS_PK_", "GNUTLS_PK_", "GCRY_PK_", "NID_"} {
 		name = strings.TrimPrefix(name, start)
 	}
 	var rule sourceRule
@@ -414,7 +421,7 @@ func cKey(name, purpose string) []sourceRule {
 		rule = atRisk("RSA", "rsa-pss", "signature", jsRSASignature)
 	case "EC", "ECKEY":
 		rule = cCurveKnown
-	case "ECKEY-DH":
+	case "ECKEY-DH", "ECDH":
 		rule = cCurveAgrees
 	case "ECDSA":
 		rule = cCurveSigns
@@ -422,6 +429,12 @@ func cKey(name, purpose string) []sourceRule {
 		rule = cDSASigns
 	case "DH", "DHX":
 		rule = diffieHellman(0)
+	case "ELG", "ELG-E", "ELGAMAL":
+		rule = cElGamal
+	case "SM2":
+		rule = atRisk("ECC", "SM2", "unknown", classicalCurve).sizedAs(256)
+	case "GOST-01", "GOST-12-256", "GOST-12-512", "GOST2001", "GOST2012-256", "GOST2012-512":
+		rule = cCurveSigns
 	case "X25519", "ECDH-X25519":
 		rule = cX25519Agrees
 	case "X448", "ECDH-X448":
@@ -454,15 +467,19 @@ func cKey(name, purpose string) []sourceRule {
 // curved adds the curve that a name stands for, as in NID_X9_62_prime256v1,
 // MBEDTLS_ECP_DP_SECP384R1, ECC_SECP521R1 or "P-256".
 func (r sourceRule) curved(name string) sourceRule {
-	for _, start := range []string{"NID_X9_62_", "NID_", "MBEDTLS_ECP_DP_", "ECC_"} {
+	for _, start := range []string{"NID_X9_62_", "NID_", "MBEDTLS_ECP_DP_", "ECC_", "GNUTLS_ECC_CURVE_", "GCRY_ECC_", "uECC_"} {
 		name = strings.TrimPrefix(name, start)
 	}
-	name = strings.ToLower(name)
+	name = strings.TrimPrefix(strings.ToLower(name), "nist ") // "NIST P-256" in libgcrypt
 	switch name {
 	case "curve25519", "x25519":
 		r.algorithm = "X25519"
 	case "curve448", "x448":
 		r.parameter = "x448"
+	case "ed25519":
+		r.algorithm = "Ed25519"
+	case "ed448", "sm2":
+		r.parameter = map[string]string{"ed448": "ed448", "sm2": "SM2"}[name]
 	default:
 		r.parameter, r.bits = namedCurve(name)
 	}
@@ -471,7 +488,8 @@ func (r sourceRule) curved(name string) sourceRule {
 
 // oldHash gives MD5 or SHA-1 from the name that a library has for it.
 func oldHash(name string) string {
-	for _, start := range []string{"EVP_", "NID_", "MBEDTLS_MD_", "WC_HASH_TYPE_", "WC_", "kCCHmacAlg", "PSA_ALG_", "CALG_", "GCRY_MD_", "GNUTLS_DIG_", "GNUTLS_MAC_"} {
+	for _, start := range []string{"EVP_", "NID_", "MBEDTLS_MD_", "WC_HASH_TYPE_", "WC_", "kCCHmacAlg", "PSA_ALG_", "CALG_", "GCRY_MD_", "GNUTLS_DIG_", "GNUTLS_MAC_",
+		"SSH_PUBLICKEY_HASH_", "LIBSSH2_HOSTKEY_HASH_", "SSH_DIGEST_", "SEC_OID_", "HASH_Alg"} {
 		name = strings.TrimPrefix(name, start)
 	}
 	switch strings.ToUpper(strings.ReplaceAll(name, "_", "-")) {
@@ -603,6 +621,24 @@ func capiRules(name string) []sourceRule {
 	return cipherShown(name)
 }
 
+// psaOpen is a call of the PSA interface whose algorithm is a variable. A key
+// has no use yet when it only gets its algorithm.
+func psaOpen(function string) []sourceRule {
+	for _, one := range []struct {
+		word string
+		rule sourceRule
+	}{
+		{"_sign_hash", byKey("signature")}, {"_verify_hash", byKey("signature")}, {"_sign_message", byKey("signature")}, {"_verify_message", byKey("signature")},
+		{"_asymmetric_", byKey("encryption")}, {"_capsulate", byKey("key_establishment")}, {"_key_agreement", byKey("key_establishment")},
+		{"_hash_", chosen("hash")}, {"_mac_", chosen("mac")}, {"_aead_", chosen("encryption")}, {"_cipher_", chosen("encryption")}, {"_key_derivation_", chosen("key_derivation")},
+	} {
+		if strings.Contains(strings.NewReplacer("_encapsulate", "_capsulate", "_decapsulate", "_capsulate").Replace(function), one.word) {
+			return []sourceRule{one.rule}
+		}
+	}
+	return nil
+}
+
 // psaRules reads an algorithm or a key type of the PSA interface. inner is
 // what stands in its brackets, as in PSA_ALG_HMAC(PSA_ALG_SHA_1).
 func psaRules(name, inner string) []sourceRule {
@@ -614,7 +650,19 @@ func psaRules(name, inner string) []sourceRule {
 		return []sourceRule{cCurveKnown}
 	case "PSA_KEY_TYPE_DH_KEY_PAIR", "PSA_KEY_TYPE_DH_PUBLIC_KEY", "PSA_ALG_FFDH":
 		return []sourceRule{diffieHellman(0)}
-	case "PSA_ALG_ECDH":
+	case "PSA_ALG_ML_KEM", "PSA_KEY_TYPE_ML_KEM_KEY_PAIR", "PSA_KEY_TYPE_ML_KEM_PUBLIC_KEY":
+		return []sourceRule{newMethod("ML-KEM", "", "key_establishment")}
+	case "PSA_ALG_ML_DSA", "PSA_ALG_DETERMINISTIC_ML_DSA", "PSA_KEY_TYPE_ML_DSA_KEY_PAIR", "PSA_KEY_TYPE_ML_DSA_PUBLIC_KEY":
+		return []sourceRule{newMethod("ML-DSA", "", "signature")}
+	case "PSA_ALG_HASH_ML_DSA", "PSA_ALG_DETERMINISTIC_HASH_ML_DSA":
+		return []sourceRule{newMethod("ML-DSA", "", "signature").as("pre-hash")}
+	case "PSA_ALG_SLH_DSA", "PSA_ALG_DETERMINISTIC_SLH_DSA", "PSA_KEY_TYPE_SLH_DSA_KEY_PAIR", "PSA_KEY_TYPE_SLH_DSA_PUBLIC_KEY":
+		return []sourceRule{newMethod("SLH-DSA", "", "signature")}
+	case "PSA_ALG_HASH_SLH_DSA", "PSA_ALG_DETERMINISTIC_HASH_SLH_DSA":
+		return []sourceRule{newMethod("SLH-DSA", "", "signature").as("pre-hash")}
+	case "PSA_ALG_LMS", "PSA_ALG_HSS", "PSA_KEY_TYPE_LMS_PUBLIC_KEY", "PSA_KEY_TYPE_HSS_PUBLIC_KEY":
+		return []sourceRule{newMethod("LMS", "", "signature")}
+	case "PSA_ALG_ECDH", "PSA_ALG_ECIES_SEC1":
 		return []sourceRule{cCurveAgrees}
 	case "PSA_ALG_RSA_PKCS1V15_SIGN", "PSA_ALG_RSA_PKCS1V15_SIGN_RAW":
 		rules = []sourceRule{cRSASigns.padded(paddingPKCS1)}
@@ -676,6 +724,7 @@ func (s *boundSource) collectC() {
 		s.bracket(token)
 		switch token.kind {
 		case 0:
+			s.collectCPP()
 			return
 		case '#':
 			if lineStart(s.text, token.start) && s.cPreprocessor(token) {
@@ -694,11 +743,17 @@ func (s *boundSource) collectC() {
 			callers = append(callers, named)
 			typed = false
 		case ')', ']':
-			callers = callers[:max(0, len(callers)-1)]
+			closed := cCaller{}
+			if len(callers) != 0 {
+				closed, callers = callers[len(callers)-1], callers[:len(callers)-1]
+			}
 			if len(hashed) != 0 {
 				hashed = hashed[:len(hashed)-1]
 			}
 			typed, words = token.kind == ')', 0
+			if closed.name == "STACK_OF" { // STACK_OF(X509) *name(...) declares name.
+				words = 1
+			}
 		case '*', '&', '.':
 		case stringToken:
 			typed = typed && last == "extern"
@@ -721,13 +776,16 @@ func (s *boundSource) collectC() {
 				s.calls = append(s.calls, sourceCall{start: token.start, name: qtCall + "tls"})
 			}
 			named = cCaller{token.start, name, last, len(callers) == 0 && (previous.kind == ':' || previous.kind == ',')}
+			if name != end && strings.HasPrefix(end, "C_") && cCalls[end].library == pkcs11 {
+				word, name = end, end // functions.C_SignInit(...)
+			}
 			call, known := cCalls[word]
 			switch {
 			case cOpens[word]:
 				typed, words = true, 0
 			case cWaits[word]:
 				typed = false
-			case known && called && !member && name == end:
+			case known && called && (!member || call.library == schannel || call.library == pkcs11) && name == end: // functions->InitializeSecurityContext(...)
 				switch {
 				case typed && words > 0:
 					s.hidden[word] = true // The file has its own function of this name.
@@ -736,6 +794,8 @@ func (s *boundSource) collectC() {
 						strings.HasPrefix(word, "EVP_") && (oldHash(word) != "" || hashed[len(hashed)-1] != "signing" && newerHash(word) != "")):
 					// HMAC(EVP_sha1(), ...) is one finding. In a choice of two
 					// hashes, each one is its own.
+				case previous.kind == '(' && last == "" && len(callers) != 0 && opensTLS[callers[len(callers)-1].name] && strings.HasSuffix(word, "_method"):
+					// SSL_CTX_new(TLS_client_method()) is one place too.
 				default:
 					s.calls = append(s.calls, sourceCall{start: token.start, arguments: s.peek().end, name: word})
 				}
@@ -781,6 +841,9 @@ func (s *boundSource) cPreprocessor(token sourceToken) bool {
 		if library := cLibrary(header); library != "" {
 			s.headers[library], s.headers[nettleHeader(header)] = true, true
 		} else if header != "" {
+			if library := moreLibrary(header, s.text[end-1] == '"', s.text); library != "" {
+				s.headers[library] = true
+			}
 			if s.text[end-1] == '"' {
 				s.headers[ownHeader] = true
 			}
@@ -810,7 +873,10 @@ func (s *boundSource) included(name, library string) bool {
 			return s.headers["nettle "+header] || s.fromHeaders("nettle "+header)
 		})
 	}
-	return s.headers[library] || strings.HasPrefix(name, "mbedtls_") || s.fromHeaders(library)
+	if library == "windows" && (s.headers[schannel] || s.fromHeaders(schannel)) {
+		return true
+	}
+	return s.headers[library] || hasOwnPrefix(name) || library == pkcs11 && s.saysPKCS11() || s.fromHeaders(library)
 }
 
 // cRules gives what a call shows, when the file includes its library.
@@ -821,8 +887,14 @@ func (s *boundSource) cRules(call sourceCall) []sourceRule {
 		}
 		return qtRules(value)
 	}
+	if place, found := strings.CutPrefix(call.name, cppCall); found {
+		if at, err := strconv.Atoi(place); err == nil && at < len(s.cpp) {
+			return cppRules(s.cpp[at])
+		}
+		return nil
+	}
 	known := cCalls[call.name]
-	if !s.included(call.name, known.library) {
+	if !s.included(call.name, known.library) || known.library == schannel && !s.saysSchannel() {
 		return nil
 	}
 	rules := s.cShown(call, known)
@@ -840,10 +912,14 @@ func (s *boundSource) cShown(call sourceCall, known cCall) []sourceRule {
 	if known.read != "" {
 		last := known.place
 		switch known.read {
-		case "keygen", "keyed", "gcipher":
+		case "keygen", "keyed", "gcipher", "sshkey", "setting", "botan key":
 			last++
-		case "cipherkey":
+		case "quick":
 			last += 2
+		case "cipherkey", "idmode":
+			last += 2
+		case "modefirst":
+			last += 5
 		case "cng", "applecipher":
 			last += 3 // So the flags before it are read to their end.
 		}
@@ -853,11 +929,30 @@ func (s *boundSource) cShown(call sourceCall, known cCall) []sourceRule {
 		arguments := s.values(call.arguments, last)
 		if known.read == "psa" && known.place < len(arguments) {
 			arguments[known.place] = s.innerPSA(arguments[known.place])
+			arguments[known.place].variable = s.isVariable(call, arguments[known.place].start)
+		}
+		if known.read == "sexp" && known.place < len(arguments) {
+			arguments[known.place].text = s.joined(arguments[known.place].start)
+		}
+		if known.read == "variable" && known.place < len(arguments) {
+			arguments[known.place].variable = s.isVariable(call, arguments[known.place].start)
 		}
 		if flags := known.place + 1; known.read == "keyed" && flags < len(arguments) {
 			arguments[flags].keyed = s.withFlag(arguments[flags].start, "GCRY_MD_FLAG_HMAC")
 		}
 		rules = known.rules(call.name, arguments)
+		switch known.read {
+		case "without":
+			if known.place >= len(arguments) || arguments[known.place].text != "NULL" && arguments[known.place].text != "nullptr" {
+				return nil
+			}
+		case "derives":
+			rules = s.derivesFrom(call, arguments, known.rule)
+		case "attributes":
+			rules = s.appleKey(call, rules[0])
+		case "mechanism":
+			rules = s.deviceRules(call, known, arguments)
+		}
 	}
 	return rules
 }
@@ -963,6 +1058,9 @@ func (known cCall) rules(function string, arguments []sourceArgument) []sourceRu
 		}
 		return ""
 	}
+	if rules, found := known.moreRules(function, arguments); found {
+		return rules
+	}
 	computed := []sourceRule{{purpose: "unknown", result: engine.Unknown, reason: jsArgumentComputed}}
 	if rule.purpose != "" {
 		computed[0].purpose = rule.purpose
@@ -986,11 +1084,11 @@ func (known cCall) rules(function string, arguments []sourceArgument) []sourceRu
 		rule = rule.curved(text)
 	case "padding":
 		switch text {
-		case "RSA_PKCS1_PADDING":
+		case "RSA_PKCS1_PADDING", "WC_RSA_PKCSV15_PAD":
 			rule.padding = paddingPKCS1
-		case "RSA_PKCS1_OAEP_PADDING":
+		case "RSA_PKCS1_OAEP_PADDING", "WC_RSA_OAEP_PAD":
 			rule = cRSAEncrypts.padded(paddingOAEP)
-		case "RSA_PKCS1_PSS_PADDING":
+		case "RSA_PKCS1_PSS_PADDING", "WC_RSA_PSS_PAD":
 			rule = cRSASigns.padded(paddingPSS)
 		}
 	case "key", "keygen":
@@ -1005,6 +1103,9 @@ func (known cCall) rules(function string, arguments []sourceArgument) []sourceRu
 			case "ECC":
 				if rules[0].parameter == "" {
 					rules[0] = rules[0].curved(after(1))
+				}
+				if size := known.place + 1; rules[0].parameter == "" && size < len(arguments) { // GNUTLS_CURVE_TO_BITS(GNUTLS_ECC_CURVE_SECP256R1)
+					rules[0] = rules[0].curved(arguments[size].inner)
 				}
 			}
 		}
@@ -1116,6 +1217,9 @@ func (known cCall) rules(function string, arguments []sourceArgument) []sourceRu
 			purpose = "key_generation"
 		}
 		rules := cngRules(text, purpose, keyed)
+		if len(rules) == 0 && rule.reason != "" && value.notNamed() {
+			return []sourceRule{rule} // A handle in a variable.
+		}
 		if function == "BCryptGenerateKeyPair" && len(rules) == 1 && rules[0].result == engine.AtRisk && rules[0].bits == 0 {
 			rules[0].bits = cNumber(after(2))
 		}
@@ -1126,12 +1230,20 @@ func (known cCall) rules(function string, arguments []sourceArgument) []sourceRu
 			return []sourceRule{chosen(purpose)}
 		}
 		return capiRules(text)
+	case "package":
+		if !windowsPackage(value) {
+			return nil
+		}
 	case "psa":
 		name := value.text
 		if !value.plain && value.inner == "" {
 			name = ""
 		}
-		return psaRules(name, value.inner)
+		rules := psaRules(name, value.inner)
+		if len(rules) != 0 || !value.variable {
+			return rules
+		}
+		return psaOpen(function)
 	}
 	return []sourceRule{rule}
 }

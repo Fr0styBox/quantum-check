@@ -27,6 +27,7 @@ type Baseline struct {
 	unread  unreadPlaces
 	Partial bool // That check stopped before the end.
 	older   bool // That check did not follow calls of functions, and it lists none.
+	plain   bool // That check did not look for the values that the code chooses from.
 }
 
 // Why a file is no baseline.
@@ -50,6 +51,7 @@ func ReadBaseline(data []byte) (*Baseline, error) {
 		return nil, ErrNoKeys
 	}
 	out.older = (!followsCalls(earlier.Rules) || slices.Contains(earlier.Limitations, CallsFailed)) && !slices.ContainsFunc(out.found, func(item Observation) bool { return len(item.Callers) != 0 })
+	out.plain = !KnowsChoices(earlier.Rules)
 	return out, nil
 }
 
@@ -59,10 +61,16 @@ const CallsFailed = "The calls of functions of the project were not followed, be
 
 // followsCalls says if a check with these rules followed the calls of functions
 // of the project.
-func followsCalls(rules string) bool {
+func followsCalls(rules string) bool { return rulesFrom(rules, 20) }
+
+// KnowsChoices says if a check with these rules looked for the values that the
+// code chooses from.
+func KnowsChoices(rules string) bool { return rulesFrom(rules, 27) }
+
+func rulesFrom(rules string, first int) bool {
 	number, found := strings.CutPrefix(rules, "version-three.")
 	step, err := strconv.Atoi(number)
-	return rules == RuleVersion || found && err == nil && step >= 20
+	return rules == RuleVersion || found && err == nil && step >= first
 }
 
 func BaselineOf(found []Observation, coverage Coverage) *Baseline {
@@ -151,8 +159,24 @@ type givenLines map[string]*givenLine
 
 type givenLine struct {
 	places map[placeInFile]bool // In the baseline.
-	given  bool                 // A caller gives a value to one of them.
+	given  bool                 // A caller gives a value to one of them, or the code chooses it.
+	called bool                 // It is a caller.
+	sizes  map[givenSize]bool   // What it was, as another file or a table can give another one.
 	taken  map[placeInFile]bool // In this check.
+}
+
+type givenSize struct {
+	algorithm, parameter string
+	bits                 int
+}
+
+func sizeIn(item Observation) givenSize {
+	return givenSize{item.Algorithm, item.Parameter, item.Bits}
+}
+
+// had says if a line had this size, or if it is not known now.
+func (g *givenLine) had(item Observation) bool {
+	return g.called || item.Algorithm == "" || item.Bits == 0 && item.Parameter == "" || g.sizes[sizeIn(item)]
 }
 
 type placeInFile struct {
@@ -166,21 +190,75 @@ func (g givenLines) add(item Observation) {
 	}
 	key := cmp.Or(item.LineKey, item.MatchKey)
 	if g[key] == nil {
-		g[key] = &givenLine{places: map[placeInFile]bool{}, taken: map[placeInFile]bool{}}
+		g[key] = &givenLine{places: map[placeInFile]bool{}, taken: map[placeInFile]bool{}, sizes: map[givenSize]bool{}}
 	}
+	g[key].sizes[sizeIn(item)] = true
 	g[key].places[placeInFile{item.Locator, item.Line}] = true
 	g[key].given = g[key].given || item.LineKey != ""
+	g[key].called = g[key].called || item.LineKey != "" && len(item.Callers) != 0
 }
 
-// has says if the line of a finding is one of these. There are as many as the
-// baseline has, so one more line with the same text is something new.
-func (g givenLines) has(item Observation) bool {
+// has gives the line of a finding if it is one of these. There are as many as
+// the baseline has, so one more line with the same text is something new.
+func (g givenLines) has(item Observation) *givenLine {
 	line, place := g[cmp.Or(item.LineKey, item.MatchKey)], placeInFile{item.Locator, item.Line}
-	if line == nil || !line.given || !line.taken[place] && len(line.taken) >= len(line.places) {
-		return false
+	if line == nil || !line.taken[place] && len(line.taken) >= len(line.places) {
+		return nil
 	}
 	line.taken[place] = true
-	return true
+	return line
+}
+
+// KnownCalls are the calls of a function that an older check lists with a line
+// whose value it did not know, and those that this check lists there.
+type KnownCalls struct {
+	before, now map[Caller]bool
+	more        bool // The older check had more than it lists.
+}
+
+// Before adds a finding of the older check, and Now one of this check.
+func (k *KnownCalls) Before(callers []Caller, more int) {
+	k.before, k.more = withCallers(k.before, callers), k.more || more != 0
+}
+
+func (k *KnownCalls) Now(callers []Caller) { k.now = withCallers(k.now, callers) }
+
+func withCallers(all map[Caller]bool, callers []Caller) map[Caller]bool {
+	if all == nil {
+		all = map[Caller]bool{}
+	}
+	for _, caller := range callers {
+		all[caller] = true
+	}
+	return all
+}
+
+// Have says if the older check saw a call that leads to a finding. Such a call
+// can stand in another line now, when its file has no more of them than before.
+func (k *KnownCalls) Have(callers []Caller, oneOfSeveral bool) bool {
+	if len(callers) == 0 || k.more || len(k.before) == 0 && oneOfSeveral {
+		return true
+	}
+	in := func(calls map[Caller]bool, file string) (count int) {
+		for call := range calls {
+			if call.Locator == file {
+				count++
+			}
+		}
+		return count
+	}
+	last := ""
+	for _, caller := range callers {
+		if k.before[caller] {
+			return true
+		}
+		if caller.Locator != last {
+			if last = caller.Locator; in(k.now, last) <= in(k.before, last) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // foundBefore counts the findings of a baseline by their match keys. Those in
@@ -220,14 +298,27 @@ func (f foundBefore) take(key string, aside bool) bool {
 func (r *Run) CompareWith(baseline *Baseline) (known, unsure int) {
 	left, named := foundBefore{map[string]int{}, map[string]int{}}, foundBefore{map[string]int{}, map[string]int{}}
 	aside := func(item Observation) bool { return item.Context != "" && !slices.Contains(r.Counted, item.Context) }
-	methods, lines := map[string]string{}, givenLines{}
+	methods, lines, calls := map[string]string{}, givenLines{}, map[string]*KnownCalls{}
 	for _, item := range baseline.found {
 		methods[item.MatchKey] = item.Algorithm
+		if baseline.plain && item.LineKey == "" && item.Kind != Named {
+			if calls[item.MatchKey] == nil {
+				calls[item.MatchKey] = &KnownCalls{}
+			}
+			calls[item.MatchKey].Before(item.Callers, item.MoreCallers)
+		}
 		lines.add(item)
 		if item.Kind == Named {
 			named.of(aside(item))[item.MatchKey]++ // A name that gets a real use is something new.
 		} else {
 			left.of(aside(item))[item.MatchKey]++
+		}
+	}
+	if len(calls) != 0 {
+		for _, item := range r.Observations {
+			if known := calls[item.LineKey]; known != nil {
+				known.Now(item.Callers)
+			}
 		}
 	}
 	fresh := make([]bool, len(r.Observations))
@@ -249,11 +340,19 @@ func (r *Run) CompareWith(baseline *Baseline) (known, unsure int) {
 	still := map[string]string{} // The methods that such lines have without a value.
 	for i := range r.Observations {
 		item := &r.Observations[i]
-		if fresh[i] && item.LineKey == "" && lines.has(*item) {
-			fresh[i], still[item.MatchKey] = false, item.Algorithm // The line is known, and what its callers gave is not there or not seen.
-		} else if fresh[i] && baseline.older && item.LineKey != "" && methods[item.LineKey] == item.Algorithm {
-			fresh[i] = false // That check did not see what the callers give.
-			left.take(item.LineKey, aside(*item))
+		if line := (*givenLine)(nil); fresh[i] {
+			line = lines.has(*item)
+			known := calls[item.LineKey]
+			switch {
+			case line == nil:
+			case item.LineKey == "" && line.given && line.had(*item):
+				fresh[i], still[item.MatchKey] = false, item.Algorithm // The line is known, and what its callers gave is not there or not seen.
+			case item.LineKey != "" && line.called && len(item.Callers) == 0 && (r.ListedOnly || r.CallsLeft):
+				fresh[i] = false // So is what they chose from, when they can be there.
+			case item.LineKey != "" && methods[item.LineKey] == item.Algorithm && (baseline.older || known != nil && known.Have(item.Callers, item.OneOfSeveral)):
+				fresh[i] = false // That check did not see what the callers give, or what the code chooses from.
+				left.take(item.LineKey, aside(*item))
+			}
 		}
 		if !fresh[i] && item.Kind != Inventory { // It is a list, and nothing to compare.
 			known++

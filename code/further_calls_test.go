@@ -114,7 +114,7 @@ func TestMoreCallsInCAndPHP(t *testing.T) {
 			[]string{"3 signature unknown", "4 mac unknown", "5 key_generation unknown"}},
 		{"IBM i without its header", "void f() { Qc3CalculateSignature(d); }\n", nil},
 		{"OpenSSH", "#include \"includes.h\"\n#include \"sshkey.h\"\n#include \"authfile.h\"\nint\nsshkey_check(struct sshkey *k)\n{\n\tif ((r = sshkey_sign(key, &sig, &len, p, n, alg, NULL, NULL, 0)) != 0)\n\t\treturn r;\n\tr = sshkey_verify(key, sig, len, d, n, NULL, 0, NULL);\n\tsshkey_load_private(file, pass, &prv, NULL);\n\tsshkey_generate(KEY_ED25519, 0, &k);\n}\n",
-			[]string{"7 signature unknown", "9 signature unknown", "10 key_loading unknown", "11 key_generation unknown"}},
+			[]string{"7 signature unknown", "9 signature unknown", "10 key_loading unknown", "11 Ed25519 key_generation at_risk"}},
 		{"OpenSSH defines its functions", "#include \"sshkey.h\"\nint\nsshkey_verify(const struct sshkey *key, const u_char *sig, size_t siglen)\n{\n\treturn 0;\n}\n", nil},
 		{"OpenSSH without its header", "#include \"includes.h\"\nvoid f() { sshkey_sign(key, &sig, &len, p, n, alg, NULL, NULL, 0); }\n", nil},
 		{"mbedTLS reads a key", "#include <mbedtls/pk.h>\nvoid f() { mbedtls_pk_parse_key(&k, b, n, NULL, 0, r, c); mbedtls_pk_encrypt(&k, i, n, o, &l, m, r, c); }\n",
@@ -172,7 +172,7 @@ func TestDeclaredTypes(t *testing.T) {
 		{"a local string", "import java.security.Signature;\nclass L {\n  byte[] a(PrivateKey k) throws Exception {\n    String alg = \"SHA256withRSA\";\n    Signature s = Signature.getInstance(alg);\n    s.initSign(k);\n    return s.sign();\n  }\n}\n",
 			[]string{"5 RSA signature at_risk", "6 RSA signature at_risk", "7 RSA signature at_risk"}},
 		{"a local string that changes", "import java.security.Signature;\nclass L {\n  void a() throws Exception {\n    String alg = \"SHA256withRSA\";\n    if (x) alg = \"SHA256withECDSA\";\n    Signature.getInstance(alg);\n  }\n}\n",
-			[]string{"6 signature unknown"}},
+			[]string{"6 RSA signature at_risk", "6 ECC signature at_risk"}},
 		{"a local string of another method", "import java.security.Signature;\nclass L extends Base {\n  Signature make() throws Exception { return Signature.getInstance(algorithm); }\n  void test() { String algorithm = \"SHA1withDSA\"; check(algorithm); }\n  Signature later() throws Exception { return Signature.getInstance(algorithm); }\n}\n",
 			[]string{"3 signature unknown", "5 signature unknown"}},
 	})

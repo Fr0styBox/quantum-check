@@ -170,13 +170,14 @@ func TestSizesSetLater(t *testing.T) {
 	}
 	curve := func(steps string) string { return strings.ReplaceAll(java(steps), "\"RSA\"", "\"EC\"") }
 	open := []string{"3 RSA key_generation at_risk"}
+	one := []string{"3 RSA key_generation at_risk", "3 RSA 4096 key_generation at_risk"} // The other one is not known.
 	checkBound(t, "A.java", []boundCase{
 		{"a size", java("g.initialize(1024, random);"), []string{"3 RSA 1024 key_generation at_risk"}},
 		{"a calculation", java("g.initialize(1024 * 2);"), open},
 		{"moved", java("g.initialize(512 << 2, r);"), open},
 		{"added", java("g.initialize(1024 + n);"), open},
-		{"a choice", java("g.initialize((1024 > n) ? n : 4096);"), open},
-		{"a choice without brackets", java("g.initialize(1024 > n ? n : 4096);"), open},
+		{"a choice", java("g.initialize((1024 > n) ? n : 4096);"), one},
+		{"a choice without brackets", java("g.initialize(1024 > n ? n : 4096);"), one},
 		{"the greater one", java("g.initialize(Math.max(1024, n));"), open},
 		{"in a specification", java("g.initialize(new RSAKeyGenParameterSpec(1024, F4));"), []string{"3 RSA 1024 key_generation at_risk"}},
 		{"a curve", curve("g.initialize(new ECGenParameterSpec(\"secp256r1\"), random);"), []string{"3 ECC P-256 key_generation at_risk"}},
@@ -194,7 +195,7 @@ func TestSizesSetLater(t *testing.T) {
 	checkBound(t, "F.cs", []boundCase{
 		{"a size", csharp("r.KeySize = 1024;"), []string{"3 RSA 1024 key_generation at_risk"}},
 		{"a calculation", csharp("r.KeySize = 1024 * 4;"), open},
-		{"a choice", csharp("r.KeySize = (1024 > n) ? n : 4096;"), open},
+		{"a choice", csharp("r.KeySize = (1024 > n) ? n : 4096;"), one},
 		{"a mode of something else", "using System.Security.Cryptography;\nclass A { void F() {\n var a = Aes.Create();\n a.Mode = settings.ECB; } }\n", []string{"3 AES encryption unknown", "4 AES encryption unknown"}},
 	})
 }
@@ -261,7 +262,7 @@ func TestLaterStepsOfHostileFiles(t *testing.T) {
 		runtime.ReadMemStats(&after)
 		used := (after.TotalAlloc - before.TotalAlloc) >> 20
 		t.Logf("%s: %d KB, %s, %d MB in all", name, len(source)>>10, took, used)
-		if took > timeFactor*8*time.Second || used > 2000 {
+		if took > timeFactor*8*time.Second || used > timeFactor*2000 { // The race check makes memory again that is else used twice.
 			t.Errorf("%s takes %s and %d MB", name, took, used)
 		}
 	}

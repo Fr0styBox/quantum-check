@@ -118,7 +118,7 @@ Nothing installed yet? The [free website scan](https://cybrsoldier.com/quantum/c
 This is the result for [Pebble Books](examples/pebble-books), a small made up bookshop. The long notes are cut here, so it is easier to read.
 
 ```text
-Quantum Check 0.18.0 · code
+Quantum Check 0.19.0 · code
 Coverage: 4 checked / 4 selected · 8 entries visited · 0 excluded
 Found: 3 used in code · 3 in files and settings · 1 for the inventory
 
@@ -176,7 +176,7 @@ There are guides for nginx, Apache, OpenSSH, Go, Java, Kotlin, Node.js, Python, 
 **With an AI coding tool.** Our skill teaches it to check your project, explain the list, and change one thing at a time. It tells the tool to ask you before each change, to run your tests and to push nothing. In Claude Code:
 
 ```sh
-claude plugin marketplace add cybrsoldier/quantum-check#v0.18.0 --sparse .claude-plugin skills
+claude plugin marketplace add cybrsoldier/quantum-check#v0.19.0 --sparse .claude-plugin skills
 claude plugin install quantum-check@quantum-check
 ```
 
@@ -186,17 +186,17 @@ Then ask: *"Check this project for old cryptography."* [Other tools, and how we 
 
 | Language | How it is read | Guides for changes |
 | --- | --- | --- |
-| JavaScript and TypeScript | Node.js, Web Crypto, login tokens (JWT), codes for a second login step, `@noble/curves`, `hash-wasm` and other common packages, also for wallets. The scripts in Vue and Svelte pages too | `node` |
-| Python | `cryptography`, `hashlib`, PyCryptodome, login tokens, `argon2`, `paramiko`, `py_ecc` and others | `python` |
-| Java | The cryptography of Java, Bouncy Castle, Tink, libsignal and JSch | `java` |
-| Kotlin | The same as in Java, what Android adds, such as its Keystore, OkHttp and Conscrypt, and cryptography-kotlin | `kotlin` |
-| Go | The standard library, `golang.org/x/crypto`, CIRCL, gnark-crypto and others | `go` |
-| C# | .NET, ASP.NET Core data protection, Bouncy Castle, the login tokens of Microsoft, jose-jwt and SSH.NET, and the functions of Windows | `csharp` |
-| Rust | RustCrypto, ring, aws-lc-rs, rustls, OpenSSL, sodiumoxide, `blst` and others | `rust` |
-| C and C++ | OpenSSL, libsodium, mbedTLS, wolfSSL, GnuTLS, Nettle, libgcrypt, liboqs, Qt, and the calls of Windows and Mac | `c` |
-| PHP | OpenSSL, sodium, phpseclib, login tokens, the mail of Symfony and what Laravel adds, also in its Blade pages | `php` |
-| Ruby | OpenSSL, Digest, login tokens (`jwt`, `json-jwt`), `rbnacl`, `bcrypt`, `ed25519` and other common gems, and what Rails adds | `ruby` |
-| Swift | CryptoKit, Apple's Security library, CommonCrypto, swift-crypto, CryptoSwift, login tokens, swift-sodium and others | `swift` |
+| JavaScript and TypeScript | Node.js, Bun, Deno, Web Crypto, `node-forge`, `elliptic`, `@noble/curves`, `openpgp`, login tokens (JWT), passkeys, codes for a second login step, signed cookies, certificates and other common packages, also for wallets. The scripts in Vue and Svelte pages too | `node` |
+| Python | `cryptography`, `hashlib`, PyCryptodome, pyOpenSSL, M2Crypto, `paramiko`, `asyncssh`, login tokens, passwords, passkeys, the signed cookies of Django, Flask and Tornado, and others | `python` |
+| Java | The cryptography of Java, Bouncy Castle, Spring Security, Tink, login tokens (Nimbus, jose4j, jjwt), Jasypt, password4j, Netty, libsignal, and SSH with JSch, sshj and Apache MINA | `java` |
+| Kotlin | The same as in Java, what Android adds, such as its Keystore, OkHttp and Conscrypt, and Ktor and cryptography-kotlin | `kotlin` |
+| Go | The standard library, `golang.org/x/crypto`, login tokens (go-jose, golang-jwt), Tink, OpenPGP, CIRCL, gnark-crypto and others | `go` |
+| C# | .NET with its signed messages and XML, ASP.NET Core, Bouncy Castle, login tokens (Microsoft, jose-jwt, JWT.NET), SSH.NET, NSec, common packages for passwords and login codes, and the functions of Windows | `csharp` |
+| Rust | RustCrypto, dalek, ring, aws-lc-rs, rustls, OpenSSL, crates for SSH, login tokens and wallets, sodiumoxide, `blst` and others | `rust` |
+| C and C++ | OpenSSL, BoringSSL, libsodium, mbedTLS with PSA, wolfSSL and wolfCrypt, GnuTLS, Nettle, libgcrypt, Botan, Crypto++, libssh, libssh2, NSS, liboqs, Qt, devices that keep keys (PKCS #11), and the calls of Windows, Mac and the Linux kernel | `c` |
+| PHP | OpenSSL, sodium, phpseclib, Halite, Defuse, login tokens, passkeys, signed XML, SSH, and what Symfony, Laravel, Laminas and WordPress add, also in Blade pages | `php` |
+| Ruby | OpenSSL, Digest, login tokens (`jwt`, `json-jwt`, `jose`), `rbnacl`, `bcrypt`, `net-ssh`, `rotp`, `webauthn` and other common gems, and what Rails and Devise add | `ruby` |
+| Swift | CryptoKit, Apple's Security library, passkeys, CommonCrypto, swift-crypto, CryptoSwift, login tokens, SwiftNIO with TLS and SSH, swift-sodium and others | `swift` |
 | Solidity | Signature checks in contracts, OpenZeppelin and Solady | |
 
 The guides `old-hashes`, `small-keys` and `signatures` help in every language. When a folder has a language that is not read yet, such as Dart or Scala, the report says so.
@@ -209,10 +209,11 @@ The guides `old-hashes`, `small-keys` and `signatures` help in every language. W
 | **Libraries** | Common dependency files, such as `package.json`, `requirements.txt`, `pom.xml`, `build.gradle`, `go.mod`, `.csproj`, `packages.lock.json`, `Cargo.toml`, `Cargo.lock`, `composer.json`, `Gemfile`, `Podfile` and `Package.swift`. It says which libraries offer post quantum methods |
 | **Certificates and keys** | Certificates and public keys: small RSA keys, SHA-1 signatures and dates that have passed or end within 30 days. For a private key it only notes that the file is there |
 | **TLS settings in code** | The oldest and newest TLS version, the key exchange groups and the ciphers that code sets, in all languages above except Solidity. It also shows settings that keep the post quantum key exchange out, such as `maxVersion: 'TLSv1.2'` |
-| **Constants and later steps** | A key size or a method in a constant of the same file, and later calls on a key or an object, such as `key.sign()`. [How it works](docs/using.md#constants-and-later-steps) |
+| **Constants and later steps** | A key size or a method in a constant, and later calls on a key or an object, such as `key.sign()`. [How it works](docs/using.md#constants-and-later-steps) |
+| **Methods that the code chooses** | Each size or method that a table, a branch, a default or a constant of another file can give. [How it works](docs/using.md#when-the-code-chooses-the-method) |
 | **Functions of your own** | A size or a method that your code gives to its own function in another file. In Go, JavaScript, TypeScript, Python and C# the report has one finding, with the calls that lead to it. In Java and Kotlin each such call is a finding of its own. [How it works](docs/using.md#functions-of-your-own) |
 | **Keys in a cloud, in code** | Calls that make or use a key in AWS KMS, Google Cloud KMS or Azure Key Vault, in all languages above except Ruby, Swift and Solidity. [How it works](docs/using.md#keys-in-aws-google-cloud-and-azure) |
-| **Server settings** | Settings of nginx, Apache, HAProxy, Caddy, lighttpd, Traefik, Envoy, Postfix, Dovecot (`dovecot.conf`), PostgreSQL, MySQL and MariaDB (`my.cnf`), Redis (`redis.conf`), OpenSSH and OpenSSL. It also sees when a post quantum key exchange is set. [Which files](docs/using.md#settings-of-servers) |
+| **Server settings** | Settings of nginx, Apache, HAProxy, Caddy, lighttpd, Traefik, Envoy, Postfix, Dovecot (`dovecot.conf`), PostgreSQL, MySQL and MariaDB (`my.cnf`), Redis (`redis.conf`), OpenSSH (server and client) and OpenSSL. It also sees when a post quantum key exchange is set. [Which files](docs/using.md#settings-of-servers) |
 | **Cloud and Kubernetes** | Keys and TLS settings in Terraform, Kubernetes and Helm files. A value that comes from a variable is `unknown` |
 | **Container images** | The files inside an image that you saved with `docker save`. Nothing in it is run |
 | **Compiled programs** | The calls to known libraries in `.jar`, `.war` and `.class` files, .NET libraries and programs, and Go programs. For programs in C, C++ and Rust, the functions they take from OpenSSL and others, and the libraries they hold. Nothing is run |
@@ -311,7 +312,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cybrsoldier/quantum-check@v0.18.0
+      - uses: cybrsoldier/quantum-check@v0.19.0
 ```
 
 The report is on the page of the run, and up to 10 findings are shown as warnings beside the code. It does not stop anyone unless you ask for that. It can also show only what a pull request adds, or write one comment with what is new and what is gone. [All settings of the GitHub Action](docs/github-action.md)
@@ -320,8 +321,8 @@ The report is on the page of the run, and up to 10 findings are shown as warning
 
 ## How accurate is it?
 
-- **The method it names is almost always right.** We checked it on 84 well known open source projects. The last two checks were for version 0.18.0, with 20 new programs each. 7 of 196 findings were wrong in one check and 1 of 195 in the other. None named a wrong method.
-- **It misses a lot.** In these two checks it showed 59% and 52% of the calls of a cryptographic library. Version 0.15.0 showed 37% and 38% of the same calls, and most of the gain is in Ruby and Swift, which are new. For RSA and elliptic curves it was only a third in the last check. An empty list does not mean that there is nothing to find.
+- **The method it names is almost always right.** We checked it on 104 well known open source projects. The last check was for version 0.19.0, with 20 new programs. 7 of 178 findings were wrong: the place was right, but a detail was not, mostly the purpose. None named a wrong method and none was a false alarm.
+- **It finds more now, and still misses a lot.** In this check it showed 71% of the calls of a cryptographic library, and version 0.18.0 showed 61% of the same calls. After corrections from what the check taught us, it shows 74% of them, which is no test result. For RSA and elliptic curves the check showed about half. Counted with settings, names and later steps it was 31% of all places. An empty list does not mean that there is nothing to find.
 - **A new method in code is not `ready` yet.** The tool sees that your code names ML-KEM. It cannot see if that code runs.
 - **A `ready` website is about that one connection.** It says nothing about the servers behind it.
 - **It is not a certificate or an audit,** and it is no promise that you are safe from quantum computers.
@@ -499,8 +500,9 @@ These people made Quantum Check better for everyone:
 
 | Who | What they added |
 | --- | --- |
-| [@omerdeb](https://github.com/omerdeb) | Support for keys made with fastecdsa in Python ([#69](https://github.com/cybrsoldier/quantum-check/pull/69)), and for MD5 made with blueimp-md5 in JavaScript ([#70](https://github.com/cybrsoldier/quantum-check/pull/70)). No more false alarms for a class of your own named `SSLContext` in Java and Kotlin ([#77](https://github.com/cybrsoldier/quantum-check/pull/77)) |
+| [@omerdeb](https://github.com/omerdeb) | Support for keys made with fastecdsa in Python ([#69](https://github.com/cybrsoldier/quantum-check/pull/69)), and for MD5 made with blueimp-md5 in JavaScript ([#70](https://github.com/cybrsoldier/quantum-check/pull/70)). No more false alarms for a class of your own named `SSLContext` in Java and Kotlin ([#77](https://github.com/cybrsoldier/quantum-check/pull/77)). MD5 made with ts-md5 in TypeScript ([#90](https://github.com/cybrsoldier/quantum-check/pull/90)), keys made with starkbank-ecdsa in Python ([#91](https://github.com/cybrsoldier/quantum-check/pull/91)), and the TLS versions of Dovecot ([#92](https://github.com/cybrsoldier/quantum-check/pull/92)) and Redis ([#93](https://github.com/cybrsoldier/quantum-check/pull/93)). Keys made with jose4j in Java ([#94](https://github.com/cybrsoldier/quantum-check/pull/94)), the TLS versions of MySQL and MariaDB ([#95](https://github.com/cybrsoldier/quantum-check/pull/95)), the settings of the SSH client ([#96](https://github.com/cybrsoldier/quantum-check/pull/96)), and TLS 1.0 shown only once in Java and Kotlin ([#97](https://github.com/cybrsoldier/quantum-check/pull/97)) |
 | [@Nitjsefnie](https://github.com/Nitjsefnie) | The TLS settings of HAProxy in `haproxy.cfg` ([#82](https://github.com/cybrsoldier/quantum-check/pull/82)), and of PostgreSQL in `postgresql.conf` ([#84](https://github.com/cybrsoldier/quantum-check/pull/84)) |
+| [@zhll6502-glitch](https://github.com/zhll6502-glitch) | Found the fix for TLS 1.0 that was shown twice in Java and Kotlin ([#68](https://github.com/cybrsoldier/quantum-check/pull/68)) |
 
 Would you like to be here too? [Pick a first task](https://github.com/cybrsoldier/quantum-check/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Reports, samples and guides count as much as code.
 

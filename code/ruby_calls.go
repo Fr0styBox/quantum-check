@@ -18,7 +18,7 @@ import (
 // rubyParts are in each file that can have a finding.
 var rubyParts = byteParts("OpenSSL PKey SSLContext Digest JWT JWE RbNaCl BCrypt SCrypt Argon2 Ed25519 X25519 SSH SFTP SCP Fernet ECDSA Lockbox Sigv4 " +
 	"Message message_verifier KeyGenerator has_secure_password has_encrypted attr_encrypted encrypts ssl tls ciphers _version SSLVersion SSLCiphers " +
-	"WebPush Webpush HexaPDF signed_id find_signed cookies")
+	"WebPush Webpush HexaPDF signed_id find_signed cookies" + rubyWholeParts)
 
 func byteParts(names string) (parts [][]byte) {
 	for _, name := range strings.Fields(names) {
@@ -56,7 +56,8 @@ var rubyCalls = func() map[string]rubyCall {
 	}
 	derives := func(name string) sourceRule { return listed(name, "key_derivation") }
 
-	add("OpenSSL.X509.Certificate OpenSSL.X509.Request OpenSSL.X509.CRL", "new", byKey(engine.KeyLoading), "certificate")
+	add("OpenSSL.X509.Certificate OpenSSL.X509.Request", "new", byKey(engine.KeyLoading), "certificate")
+	add("OpenSSL.X509.CRL", "new", readsRevoked, "certificate")
 	add("OpenSSL.X509.Certificate", "load load_file", byKey(engine.KeyLoading), "certificate")
 	add("OpenSSL.PKCS12", "new", byKey(engine.KeyLoading), "bundle")
 	add("OpenSSL.PKCS7", "sign", byKey("signature"), "")
@@ -74,12 +75,13 @@ var rubyCalls = func() map[string]rubyCall {
 	add("Lockbox", "new", listed("AES", "encryption").in("gcm").sizedAs(256), "")
 	add("Lockbox", "attribute_key", derives("HKDF"), "")
 	add("Aws.Sigv4.Signer", "new", listed("HMAC-SHA-256", "mac"), "")
-	add("Fernet", "generate verifier", listed("AES", "encryption").in("cbc").sizedAs(128), "")
+	add("Fernet", "generate verifier", listed("AES", "encryption").in("cbc").sizedAs(128), "") // It has an HMAC too, see known.
 	add("Digest.UUID", "uuid_v3", hashRule("MD5"), "")
 	add("Digest.UUID", "uuid_v5", hashRule("SHA-1"), "")
 	add("Net.SSH Net.SFTP Net.SCP", "start", listed("SSH", "key_establishment"), "")
 	add("Net.SCP", "upload! download!", listed("SSH", "key_establishment"), "")
 	add("OpenSSL.SSL.SSLServer", "new", connectsTLS, "")
+	add("OpenSSL.SSL.SSLSocket", "new open", connectsTLS, "store")
 	add("ActiveSupport.MessageVerifier", "new", listed("HMAC", "mac"), "")
 	add("ActiveSupport.KeyGenerator", "new", derives("PBKDF2"), "")
 
@@ -129,6 +131,7 @@ var rubyCalls = func() map[string]rubyCall {
 	nacl("PasswordHash", "argon2 argon2i argon2id argon2_str argon2_valid?", derives("Argon2"), "")
 	nacl("GroupElement GroupElements.Curve25519", "new base", cX25519Agrees, "key")
 	nacl("OneTimeAuth OneTimeAuths.Poly1305", "new auth verify", listed("Poly1305", "mac"), "")
+	addRubyWhole(add)
 	return calls
 }()
 
@@ -278,8 +281,16 @@ func (r *rubyReader) call(on chainValue, name string, list []chainArgument, star
 	}
 	switch on.sort {
 	case pathValue:
+		if name == "new" {
+			r.passes(r.classFrom(r.class, on)+"#initialize", list)
+		} else {
+			r.passes(r.classFrom(r.class, on)+"#"+name, list)
+		}
 		if known := r.methodOf(r.classFrom(r.class, on), name); known != nil && !(rubyMakers[on.text] && name == "new") {
 			return known.gives(on.start)
+		}
+		if on.text == "ENV" && name == "fetch" && len(list) == 2 { // ENV.fetch("BITS", "1024")
+			return r.either(chainValue{start: on.start}, list[1].value)
 		}
 		return r.classCall(on.text, name, list, on.start)
 	case objectValue:
@@ -324,6 +335,16 @@ func (r *rubyReader) call(on chainValue, name string, list []chainArgument, star
 
 // asNumber is a value that is made a number.
 func asNumber(value chainValue) chainValue {
+	if value.sides != nil {
+		sides := make([]chainValue, len(value.sides))
+		for i, one := range value.sides {
+			sides[i] = asNumber(one)
+		}
+		value.sides = nil
+		value = asNumber(value)
+		value.sides = sides
+		return value
+	}
 	if value.sort != numberValue && (value.sort != textValue || keySize(value.text) == 0) {
 		value.text = ""
 	}
@@ -348,7 +369,11 @@ func (r *rubyReader) listCall(on chainValue, name string, list []chainArgument, 
 			return made, true
 		}
 		key := list[0].value
-		if made = r.valueAt(on, key); len(list) > 1 && !hasPair(on, key.last()) {
+		made = r.valueAt(on, key)
+		if next := r.peek(); len(list) == 1 && name == "fetch" && !hasPair(on, key.last()) && !next.breaks && next.pair != 0 && (next.sign("{") || next.text == "do") {
+			made = r.either(made, chainValue{}) // fetch(kind) { 1024 }
+		}
+		if len(list) > 1 && !hasPair(on, key.last()) {
 			switch {
 			case reaches(on, key):
 			case key.last() == "" || key.sort == unknownValue: // It can be there or not.
@@ -484,6 +509,9 @@ func (r *rubyReader) anyCall(on chainValue, name string, list []chainArgument, s
 	r.rails(on.text, name, list, start)
 	switch name {
 	case "to_i":
+		if on.sides != nil {
+			return asNumber(on)
+		}
 		return chainValue{sort: numberValue, start: start}
 	case "to_s", "to_sym", "to_str", "freeze", "strip", "dup", "presence":
 		return on
@@ -580,15 +608,18 @@ func (r *rubyReader) keyFromPassword(list []chainArgument, start int) {
 
 // methodOf finds a method of a class, or one of those that the class comes from.
 func (r *rubyReader) methodOf(class, name string) *chainVariable {
-	if known := r.methods[class+"#"+name]; known != nil {
-		return known
-	}
-	for _, base := range r.from(class) {
-		if known := r.methods[base+"#"+name]; known != nil {
-			return known
+	known := r.methods[class+"#"+name]
+	if known == nil {
+		for _, base := range r.from(class) {
+			if known = r.methods[base+"#"+name]; known != nil {
+				break
+			}
 		}
 	}
-	return nil
+	if known != nil {
+		r.stand(known.value.sides)
+	}
+	return known
 }
 
 // ownCall is a call of a method without anything before it.
@@ -598,6 +629,7 @@ func (r *rubyReader) ownCall(name string, list []chainArgument, start int) chain
 	}
 	r.lends(name, list)
 	r.sends(name, list)
+	r.passes(r.class+"#"+name, list)
 	if known := r.methodOf(r.class, name); known != nil {
 		return known.gives(start)
 	}
@@ -639,6 +671,9 @@ func (r *rubyReader) ownCall(name string, list []chainArgument, start int) chain
 	case "lambda", "proc", "private", "public", "protected", "module_function", "private_class_method":
 	default:
 		if rule, known := rubyAlone[name]; known && (name == "has_secure_password" || len(list) != 0 && list[0].value.symbol) {
+			if turned, given := argumentAt(list, -1, "if"); given && turned.text == "false" {
+				break // It is turned off.
+			}
 			if method, given := argumentAt(list, -1, "algorithm"); given && name == "has_encrypted" {
 				rule = lockboxMethod(method, rule)
 			} else if given && name == "attr_encrypted" {
@@ -737,6 +772,10 @@ func (r *rubyReader) pair(one chainArgument, start int) {
 				r.setting(versionList, one.name, "", inner.value, false)
 			}
 		}
+	case "enable_starttls_auto", "enable_starttls": // The settings for mail in Rails.
+		if one.value.sort == boolValue && one.value.text == "true" {
+			r.add(start, connectsTLS)
+		}
 	case "hmac", "kex", "host_key", "encryption": // Net::SSH.start(host, user, kex: [...])
 	default:
 		r.setting(rubySettings[one.name], one.name, "", one.value, false)
@@ -774,12 +813,18 @@ func (r *rubyReader) classCall(path, name string, list []chainArgument, start in
 	if rubyMakers[path] && (name == "new" || name == "define") { // Class.new(Other) do
 		return r.makes(path, list, start)
 	}
+	if r.ownFirst(path, start) {
+		return chainValue{start: start}
+	}
 	first, _ := argumentAt(list, 0)
 	if known, found := rubyCalls[path+"."+name]; found {
 		return r.known(path, name, known, list, start)
 	}
 	if rule, found := rubyHash(path); found {
 		return r.hash(path, name, rule, list, start)
+	}
+	if value, found := r.wholeCall(path, name, list, start); found {
+		return value
 	}
 	switch path {
 	case "OpenSSL.PKey.RSA", "OpenSSL.PKey.DSA", "OpenSSL.PKey.DH", "OpenSSL.PKey.EC", "OpenSSL.PKey", "OpenSSL.PKey.PKey":
@@ -829,7 +874,7 @@ func (r *rubyReader) classCall(path, name string, list []chainArgument, start in
 			digest, _ := argumentAt(list, 4)
 			r.derives("PBKDF2", digest, start)
 		}
-	case "OpenSSL.X509.Store", "OpenSSL.SSL.SSLSocket":
+	case "OpenSSL.X509.Store":
 		return chainValue{sort: objectValue, class: "store", start: start}
 	case "ActiveSupport.MessageEncryptor":
 		if name == "new" {
@@ -889,6 +934,7 @@ func (r *rubyReader) classCall(path, name string, list []chainArgument, start in
 // of Active Storage have a signature whose hash is set in another place, as
 // signed cookies do.
 func (r *rubyReader) rails(owner, name string, list []chainArgument, start int) {
+	r.wholeRails(owner, name, list, start)
 	signs := listed("HMAC-SHA-256", "mac")
 	if hasWord(owner, "blob", "activestorage", "attach", "avatar", "file", "document", "image", "photo", "picture", "logo", "upload", "video") {
 		signs = listed("HMAC", "mac")
@@ -931,7 +977,7 @@ func (r *rubyReader) signsPDF(list []chainArgument, start int) {
 func (r *rubyReader) known(path, name string, known rubyCall, list []chainArgument, start int) chainValue {
 	rule := known.rule
 	switch path {
-	case "OpenSSL.X509.Certificate", "OpenSSL.X509.Request", "OpenSSL.X509.CRL", "OpenSSL.PKCS12":
+	case "OpenSSL.X509.Certificate", "OpenSSL.X509.Request", "OpenSSL.X509.CRL", "OpenSSL.PKCS12", "OpenSSL.Netscape.SPKI":
 		if len(list) == 0 {
 			rule = sourceRule{} // An empty one, to be filled.
 		}
@@ -958,6 +1004,8 @@ func (r *rubyReader) known(path, name string, known rubyCall, list []chainArgume
 		if method, given := argumentAt(list, -1, "algorithm"); given {
 			rule = lockboxMethod(method, rule)
 		}
+	case "Fernet":
+		r.shows(path, start, listed("HMAC-SHA-256", "mac"))
 	}
 	r.shows(path, start, rule)
 	if known.class == "" {
@@ -1210,6 +1258,9 @@ var rubyKeyUses = func() map[string]string {
 // objectCall is a call on something that a library made.
 func (r *rubyReader) objectCall(on chainValue, name string, list []chainArgument, start int) chainValue {
 	first, _ := argumentAt(list, 0)
+	if rule, known := rubySteps[on.class+"."+name]; known {
+		r.add(start, rule)
+	}
 	switch on.class {
 	case "key":
 		switch name {
@@ -1280,8 +1331,11 @@ func (r *rubyReader) objectCall(on chainValue, name string, list []chainArgument
 			r.add(start, byKey("unknown"))
 		}
 	case "store":
-		if name == "verify" {
+		switch name {
+		case "verify":
 			r.add(start, byKey("signature"))
+		case "set_default_paths", "add_file", "add_path":
+			r.add(start, byKey(engine.KeyLoading))
 		}
 	case "token":
 		return r.tokenObject(on, name, list, start)

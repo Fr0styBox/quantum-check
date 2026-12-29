@@ -10,6 +10,7 @@ Each part stands alone, so open only the one you need. Every option and its defa
 - [Check only some files, or before each commit](#check-only-some-files-or-before-each-commit)
 - [See findings in your editor](#see-findings-in-your-editor)
 - [Check C, C++ and PHP code](#check-c-c-and-php-code)
+- [Check Python, JavaScript and TypeScript code](#check-python-javascript-and-typescript-code)
 - [Check Ruby code](#check-ruby-code)
 - [Check Swift code and apps for iPhone and Mac](#check-swift-code-and-apps-for-iphone-and-mac)
 - [What a library uses when nothing is set](#what-a-library-uses-when-nothing-is-set)
@@ -17,6 +18,7 @@ Each part stands alone, so open only the one you need. Every option and its defa
 - [Check Kotlin and Android code](#check-kotlin-and-android-code)
 - [BLS, FROST and other newer methods](#bls-frost-and-other-newer-methods)
 - [Constants and later steps](#constants-and-later-steps)
+- [When the code chooses the method](#when-the-code-chooses-the-method)
 - [Functions of your own](#functions-of-your-own)
 - [Keys in AWS, Google Cloud and Azure](#keys-in-aws-google-cloud-and-azure)
 - [Settings for TLS in code](#settings-for-tls-in-code)
@@ -166,7 +168,7 @@ For [pre-commit](https://pre-commit.com), add this to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/cybrsoldier/quantum-check
-    rev: v0.18.0
+    rev: v0.19.0
     hooks:
       - id: quantum-check
 ```
@@ -179,15 +181,53 @@ The folder [editors/vscode](../editors/vscode) has an extension for Visual Studi
 
 ## Check C, C++ and PHP code
 
-A call in C or C++ counts when the file includes a header of its library: OpenSSL, libsodium, mbedTLS, wolfSSL, GnuTLS, Nettle, libgcrypt, liboqs, Qt, CommonCrypto on a Mac, or the cryptography calls of Windows. The header can also come from a header of your own project, such as `#include "common.h"`. The tool looks for that file next to the code, in the folders above it, and in their folders `include` and `src`. Calls that start with `mbedtls_` need no header, because no other library has such names. A header that is not there counts for OpenSSL when `openssl` is in its name, such as `"base/openssl_help.h"`. When no header of a library is found, a well known call is shown as `unknown`, and you decide. A macro that is only a key size, a text or the name of a curve, a hash or a method, such as `#define KEY_BITS 2048`, is read [like a constant](#constants-and-later-steps). Other macros are not followed, and code after `#if 0` is left out, also in such a header.
+A call in C or C++ counts when the file includes a header of its library: OpenSSL, BoringSSL, libsodium, mbedTLS with the PSA functions, wolfSSL and wolfCrypt, GnuTLS, Nettle, libgcrypt, GPGME, Botan, Crypto++, POCO, libssh, libssh2, NSS, liboqs, Qt, the Security library and CommonCrypto of a Mac, the cryptography calls of Windows or those of the Linux kernel. Small libraries such as secp256k1, micro-ecc, BearSSL, Monocypher, TinyCrypt and s2n-tls count too. The header can also come from a header of your own project, such as `#include "common.h"`. The tool looks for that file next to the code, in the folders above it, and in their folders `include` and `src`. When it is in none of them, the tool looks in the whole checked folder and takes the header with that name that is nearest to the code, if it is clear which one that is. Calls that start with `mbedtls_` need no header, because no other library has such names. A header that is not there counts for OpenSSL when `openssl` is in its name, such as `"base/openssl_help.h"`. When no header of a library is found, a well known call is shown as `unknown`, and you decide. A macro that is only a key size, a text or the name of a curve, a hash or a method, such as `#define KEY_BITS 2048`, is read [like a constant](#constants-and-later-steps). Other macros are not followed, and code after `#if 0` is left out, also in such a header.
 
-In PHP it reads the `openssl_`, `sodium_`, `hash` and `md5` family of functions, phpseclib 2 and 3, the tokens of `firebase/php-jwt`, the mail of Symfony, the signed addresses of Amazon, and the passwords and encryption of Laravel. A call on a variable, such as `$rsa->sign($text)`, is mostly not read. `openssl_sign` is often `unknown`, because the key decides the method.
+In C++ the tool reads the classes of Botan and Crypto++, also with `using namespace`, with a short name for a type, and with `make_unique`:
+
+```cpp
+using Signer = CryptoPP::RSASS<CryptoPP::PSS, CryptoPP::SHA256>::Signer; // RSA
+Botan::ECDSA_PrivateKey key(rng, Botan::EC_Group::from_name("secp256r1")); // P-256
+```
+
+Many functions of these libraries take the method as a name, a number or a variable. When the same function says which one it is, the report names it. This also works for a device that keeps the keys (PKCS #11):
+
+```c
+CK_MECHANISM mechanism = {CKM_RSA_PKCS, NULL, 0};
+functions->C_SignInit(session, &mechanism, key); /* RSA */
+```
+
+When the code does not say it, as in `EVP_DigestInit_ex(ctx, md, NULL)` with an `md` that comes from outside, the report lists the call [without a method](#connections-keys-and-certificates-without-a-method). It does not count.
+
+In PHP it reads the `openssl_`, `sodium_`, `hash` and `md5` family of functions, phpseclib 2 and 3, the tokens of `firebase/php-jwt`, the mail of Symfony, the signed addresses of Amazon, and the passwords and encryption of Laravel. It also reads the functions of `mcrypt`, `ssh2` and `gnupg`, connections to `ssl://` and `tls://`, Halite, Defuse, `web-token`, signed XML, passkeys, codes for a second login step, and the helpers of Symfony, Laminas, CakePHP, WordPress and Drupal. A call on a variable, such as `$rsa->sign($text)`, is mostly not read. `openssl_sign` is often `unknown`, because the key decides the method.
 
 It also lists the libraries in `composer.json`, `composer.lock` and `vcpkg.json`.
 
+## Check Python, JavaScript and TypeScript code
+
+The tool knows many common libraries of these languages, and not only their best known calls. A call can name its method in an option or a text, and the report shows it:
+
+```python
+key = JsonWebKey.generate_key("EC", "P-256", is_private=True)  # Authlib
+session = OAuth1Session(client, signature_method="RSA-SHA1", rsa_key=text)
+```
+
+```js
+const passkey = await navigator.credentials.create({
+  publicKey: { pubKeyCredParams: [{ type: 'public-key', alg: -7 }], ...rest } // ECDSA with P-256
+})
+const pair = forge.pki.rsa.createKeyPairGenerationState(2048)
+```
+
+In Python the library can also come from a module of your own project. When `compat.py` has `from Crypto.PublicKey import RSA`, then `from .compat import RSA` in another file gives the same library. The module has to be in the checked folder.
+
+In JavaScript the library can come from `import`, `require` or `await import`, and in Deno from an address such as `npm:jose` or `https://esm.sh/jose`. The objects `Bun`, `Deno` and `navigator` need no import. When your file has a variable, a class or a function with one of these names, its calls are left out. A parameter with such a name is still read as the object.
+
+When a call leaves the method to the library, the report shows [what the library uses](#what-a-library-uses-when-nothing-is-set). When the method comes from a variable that the tool cannot follow, the report lists the call [without a method](#connections-keys-and-certificates-without-a-method). It does not count.
+
 ## Check Ruby code
 
-The tool reads files that end in `.rb`, `.rake` and `.ru`, and files such as `Rakefile`, `Fastfile` and `Vagrantfile`. It knows the OpenSSL and Digest libraries of Ruby, the gems `jwt`, `json-jwt`, `rbnacl`, `bcrypt`, `ed25519`, `scrypt`, `argon2`, `net-ssh` and others, and what Rails adds, such as `has_secure_password`, `ActiveSupport::MessageEncryptor`, `find_signed` and `cookies.encrypted`.
+The tool reads files that end in `.rb`, `.rake` and `.ru`, and files such as `Rakefile`, `Fastfile` and `Vagrantfile`. It knows the OpenSSL and Digest libraries of Ruby, the gems `jwt`, `json-jwt`, `rbnacl`, `bcrypt`, `ed25519`, `scrypt`, `argon2`, `net-ssh` and others, and what Rails adds, such as `has_secure_password`, `ActiveSupport::MessageEncryptor`, `find_signed` and `cookies.encrypted`. It also knows `rotp`, `webauthn`, `jose`, `gpgme`, the logins of Devise, Sorcery and Authlogic, the encrypted columns of Sequel, and TLS for mail, LDAP, FTP and Redis.
 
 It follows a key or a cipher from the line that makes it to the later steps in the same file, also in an instance variable such as `@key` and in a method that gives it back:
 
@@ -205,7 +245,7 @@ The libraries come from `Gemfile`, `gems.rb`, `.gemspec` files, `Gemfile.lock` a
 
 ## Check Swift code and apps for iPhone and Mac
 
-The tool reads files that end in `.swift`. It knows CryptoKit and swift-crypto, the keys, signatures and certificates of Apple's Security library, CommonCrypto, CryptoSwift, the libraries for login tokens (JWTKit, Swift-JWT, JOSESwift), swift-sodium, and the TLS settings of `URLSession`, the Network library and SwiftNIO.
+The tool reads files that end in `.swift`. It knows CryptoKit and swift-crypto, the keys, signatures and certificates of Apple's Security library, CommonCrypto, CryptoSwift, the libraries for login tokens (JWTKit, Swift-JWT, JOSESwift), swift-sodium, and the TLS settings of `URLSession`, the Network library and SwiftNIO. It also knows passkeys, App Attest, encrypted archives, code signatures, and SSH with SwiftNIO and Citadel. The functions of a library in C, such as libsodium or OpenSSL, are read [like C](#check-c-c-and-php-code).
 
 It follows a key through constants, properties, `if let`, `guard let` and closures of the same file. The method also comes from the type that you wrote:
 
@@ -234,9 +274,18 @@ Some calls name no method, because the library or a setting in another file deci
 | `Hash::make()` and `bcrypt()` in Laravel | bcrypt |
 | `Crypt::encryptString()` in Laravel | AES with 256 bits, in the mode CBC |
 | `cookies.encrypted` in Rails | AES with 256 bits, in the mode GCM |
-| `new TOTP()` of otpauth and `authenticator.verify()` of otplib in JavaScript, `pyotp.TOTP()` in Python, `new TimeBasedOneTimePasswordGenerator()` in Java and `totp.Validate()` in Go, for the codes of a second login step | HMAC with SHA-1 |
+| `new TOTP()` of otpauth and `authenticator.verify()` of otplib in JavaScript, `pyotp.TOTP()` in Python, `new TimeBasedOneTimePasswordGenerator()` in Java, `totp.Validate()` in Go, `ROTP::TOTP.new()` in Ruby, `TOTP::create()` of otphp in PHP and `TOTP(secret:)` of SwiftOTP in Swift, for the codes of a second login step | HMAC with SHA-1 |
+| `RNCryptor.encrypt()` in Swift | AES with 256 bits in the mode CBC, HMAC with SHA-256, and SHA-1 for the key that it makes from the password |
+| `Fernet(key)` in Python and Ruby | AES with 128 bits in the mode CBC, and HMAC with SHA-256 |
+| `new SelfSignedCertificate()` of Netty in Java | A new RSA key with 2048 bits |
+| `new HeldCertificate.Builder().build()` of OkHttp in Java and Kotlin | A new key on the curve P-256 |
+| `new Totp(secret)` of Otp.NET in C# | HMAC with SHA-1 |
+| `Signer(key)` of itsdangerous and `SecureCookieSessionInterface()` of Flask in Python, `cookieSession()` and `new Keygrip(keys)` in JavaScript | HMAC with SHA-1 |
+| `OAuth1Session(client)` of requests-oauthlib in Python | HMAC with SHA-1 |
+| `make_password(text)` of Django and `generate_password_hash(text)` of Werkzeug in Python | PBKDF2, and scrypt |
+| `Bun.password.hash(text)` in JavaScript | Argon2id |
 
-A method that the call itself names is read. If your project sets another one in a settings file, trust your setting. Some apps for login codes know only SHA-1, so check yours before you change it. You can [mark the line](#mark-a-finding-you-have-checked) when you have checked it.
+The table goes by the versions of today. An older version of a library can use something else. A method that the call itself names is read. If your project sets another one in a settings file, trust your setting. Some apps for login codes know only SHA-1, so check yours before you change it. You can [mark the line](#mark-a-finding-you-have-checked) when you have checked it.
 
 ## Check code in Vue, Svelte and Blade pages
 
@@ -261,11 +310,13 @@ In Java and in Kotlin it also reads what apps for Android use:
 - **The Android Keystore.** It knows the names in `KeyProperties`. The size or the curve in a `KeyGenParameterSpec` belongs to the key that is made with it, when both are in the same file.
 - **Tink.** It reads which kind of key the code asks for, as in `KeyTemplates.get("ECDSA_P256")` or `PredefinedSignatureParameters.ML_DSA_65`. It does not follow the later calls, such as `aead.encrypt()`.
 - **Stored settings and files.** `EncryptedSharedPreferences` and `EncryptedFile` are in the list for a full inventory.
-- **OkHttp.** The versions of TLS and the ciphers in a `ConnectionSpec`.
+- **OkHttp.** The versions of TLS and the ciphers in a `ConnectionSpec`, and the keys that `HeldCertificate` makes.
+- **Ktor.** Its hashes, `sslConnector`, `generateCertificate`, the login tokens of its server and the keys of its sessions.
+
+Of the libraries that were written for Kotlin, it also knows cryptography-kotlin, KotlinCrypto, Krypto and the libsodium of ionspin.
 
 Some things are not read in Kotlin:
 
-- the hashes of Ktor. Of the other libraries that were written for Kotlin, it knows cryptography-kotlin, KotlinCrypto, Krypto and the libsodium of ionspin
 - libraries in a version catalog, such as `libs.versions.toml`
 - code of a Kotlin app for iPhone that calls the libraries of Apple
 - helper functions of a script, in a file that ends in `.kts`. Its own calls are read
@@ -291,7 +342,7 @@ The keys of libsignal are shown as `ECC` with the curve curve25519, because one 
 
 ## Constants and later steps
 
-Code often keeps a key size or the name of a method in a constant, and uses it further down. The tool puts the two together when both are in one file:
+Code often keeps a key size or the name of a method in a constant, and uses it further down. The tool puts the two together:
 
 ```python
 KEY_SIZE = 1024
@@ -309,10 +360,11 @@ Here the report puts the key under weak today, because it has only 1024 bits. It
 | What it reads | Where |
 | --- | --- |
 | Sizes, curves, names of hashes and TLS settings in a constant or a variable of the same file, and short lists of them | Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, C, C++, PHP, Ruby and Swift |
+| The same in a table, a branch, a default or [a constant of another file](#when-the-code-chooses-the-method) | The same languages |
 | Later calls on a key or an object, such as `key.sign()`, `mac.update()` or `aead.Seal()`, also when it is kept in a field such as `self.key` | Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Ruby and Swift. In Rust without fields |
 | A size or a curve that is set later, such as `maker.initialize(1024)` or `rsa.KeySize = 1024`. It is shown with the call that made the object | Java, Kotlin and C# |
 
-It takes the value of a constant only when it is clear. When the name gets two values, when a function has a parameter of the same name, or when the value comes from another file or from the environment, the report shows the call without a size. A field counts only in its own class. In Java and C# it does not count when other files can set it, as with `public int bits = 4096`, unless it is `final` or `readonly`.
+When a name can have two values, the report has [a finding for each of them](#when-the-code-chooses-the-method). When a function has a parameter of the same name, or when the value comes only from the environment, the report shows the call without a size. A field counts only in its own class. In Java and C#, other files can set one such as `public int bits = 4096`, unless it is `final` or `readonly`. A finding without a size then stands next to the one with it.
 
 A key or an object can change on the way, as in `if old: key = other`. After that the name can hold either of the two. The report then says:
 
@@ -324,14 +376,63 @@ A key or an object can change on the way, as in `if old: key = other`. After tha
 
 Some forms are not read. The call then stands in the report without its size or its curve, or it is missing:
 
-- constants and objects from another file. When another file changes a constant, [a finding without a size stands next to it](#functions-of-your-own). [Values that a function of your own gets](#functions-of-your-own) are read
-- the size as a calculation, such as `1024 * 2`
-- in Python, a curve that is kept without a call, as in `CURVE = ec.SECP384R1` and then `CURVE()`
-- in PHP, a property such as `$this->alg`
+- keys and objects that another file makes, such as `from keys import signing_key` and then `signing_key.sign(data)`
+- the size as a calculation, such as `1024 * 2`. Ruby and Swift files are read with it
 - later calls in C, C++ and PHP, and in Rust those on a field
 - later calls on a key that the code tests or passes on first, as in `if key:` or `log(key)`. This works in Go and JavaScript, and for some declared types, such as `RSA key` in C# and `Signature s` in Java
 
 Later calls with AES, HMAC, a current hash or a post quantum method are only in the list for a full inventory. They do not change the exit code.
+
+## When the code chooses the method
+
+Often a line does not say which method it uses, because the code picks one while it runs:
+
+```python
+# sizes.py
+OLD_SIZE = 1024
+
+# keys.py
+SIZES = {"tills": sizes.OLD_SIZE, "partners": 3072}
+
+def make_key(kind):
+    return rsa.generate_private_key(65537, SIZES[kind])
+```
+
+The report then has a finding for each method or size that the code can choose, and says so:
+
+```text
+weak today
+  keys.py:4 · RSA   key_generation · classical key generation in supported source syntax · also at risk from quantum · one of several that the code can choose, with 1024 bits
+
+at risk from quantum
+  keys.py:4 · RSA   key_generation · classical key generation in supported source syntax · one of several that the code can choose, with 3072 bits
+```
+
+| Where the value can come from | For example |
+| --- | --- |
+| A branch, or a question sign | `size = 1024 if old else 3072`, `switch`, `match`, `when` |
+| A table, a list or a loop over one | `CURVES[name]`, `sizes.get(kind, 2048)`, `for size in (1024, 2048)` |
+| What is taken when nothing is set | `os.environ.get("BITS", 2048)`, `process.env.BITS ?? 2048`, `def make(bits=2048)` |
+| A function of the same file that gives it back | `return ec.SECP256R1() if small else ec.SECP384R1()` |
+| An enum, a record or an option of the command line | `kind.bits`, `parser.add_argument("--bits", default=2048)` |
+| A constant or a setting in another file | `settings.ALGORITHM`, `Sizes.OLD`, `config('jwt.algo')`, `from sizes import SIZE` |
+
+This works in Go, JavaScript, TypeScript, Python, Java, Kotlin, C#, Rust, C, C++, PHP, Ruby and Swift.
+
+- **The finding stands at the call that uses the method**, when the table has only a name or a number, such as `"md5"` or `1024`. A method that counts at the line where it is written, such as `jwt.SigningMethodRS256` in Go, `EVP_sha1()` in C or the key type for a [cloud service](#keys-in-aws-google-cloud-and-azure), stays there. A call in the same file that has no method of its own then names it, without counting it a second time. The call of a cloud service is then only in the full inventory, without a method.
+- **What is not known stays open.** When the code can also get a value from outside, as in `os.environ.get("BITS", 2048)`, the call without a method or a size stays in the report next to the others.
+- **A branch that ends the program gives no value.** After `if old: raise ValueError()` the call has only the values of the other branches.
+- **A check of the size counts.** After `if size < 2048: raise ValueError()` the call has no smaller size from the table any more. This works in all of these languages except Ruby and Swift, where the smaller sizes stay in the report.
+- **It does not know when each one is used.** The tool reads the code and does not run it. So a method in a table counts also when your program never picks it. When you have checked that, [mark the line](#mark-a-finding-you-have-checked).
+- **A mark can stand at the call or at the value.** At the call it holds for all of its methods. At a value, such as an entry of the table, it holds for that one only, also in another file. It belongs at the line that the call takes the value from. For `SIZES = {"tills": OLD}` that is the line of the entry, and not the one with `OLD = 1024`. When several lines give the same value to a call, each of them needs a mark, and the one that ends first says until when. When the file of the call has only one value for it, put the mark at the call.
+- **A constant of another file has to be clear.** The file has to be named, as with an import, `require_relative` or `sizes.OLD_SIZE`, or only one value of that name may be in the project. When several files have the name, the one in the same program or the same folder counts, and else the call stays open. Product code gets no values from tests. With more than four values of one name, the call stays open too.
+- **A constant can change.** When a function, another file or a later `import *` gives it another value, the call has both. When that value is not known, or the settings class can also read it from the environment, as `BaseSettings` does in Python, the call stays open next to the ones with a size.
+- **With a [baseline](#stop-only-on-new-problems-baseline)** a size or a method that comes to a table later is a new finding, even if the call is old. A baseline of a version before 0.19.0 knows no such choices. There a call with a known method stays known with every size that it can get, unless a call of your function that is new gives it. One more line with the same text is new. A method is new at a call that had none, such as MD5 in `hashlib.new(NAMES[kind])`.
+- **With `--only-files`** the tool still opens the files that a listed one takes its values from. When it does not find such a file, the call stays open, and that is no new finding when the baseline has the call. The finding stands in the file with the call. So when only the file with the size is in your list, a new size does not show. The check of the whole folder has it.
+- **`quantum-check diff` calls it a change.** When a size changes in a table or in another file, a check with a baseline counts it as a new finding, and `diff` shows the old and the new size of the same call under what changed.
+- **Very many values take time**, because the file is read again for each one. This takes up to a quarter of `--timeout`, and as many bytes for one file as `--max-file-bytes`. The report says when some values were not tried, or when there are too many files to look for constants in all of them.
+
+In the JSON report such a finding has the field `one_of_several`.
 
 ## Functions of your own
 
@@ -375,15 +476,17 @@ This works in Go, JavaScript, TypeScript, Python and C#, in one file and across 
 
 - **The text report names five calls.** The JSON report and the inventory have them all, up to `--max-callers`, which is 1,000 for each finding. The number of further ones is in the report too.
 - **What is not sure stays open.** Sometimes a function can be called in a way that the tool cannot follow, as in `pool.map(make_key, sizes)`. Then the finding without a size stays next to the ones with a size. The same holds when the file that calls `keys.make(bits)` does not say what `keys` is, when a method is picked by a name that is put together, as in `getattr(keys, "make_" + kind)`, and when a decorator in Python can change what your function gets or let a framework call it. An unknown method that counts also stays when all calls give one that is only in the full inventory, such as SHA-256, so that no check passes because of a guess.
-- **A constant can change in another file.** With `BITS = 4096` in one file and `keys.BITS = 1024` in another, the finding with 4096 bits stays, and one without a size stands next to it.
+- **A constant can change in another file.** With `BITS = 4096` in one file and `keys.BITS = 1024` in another, the finding with 4096 bits stays, and one without a size stands next to it. A third file that uses `keys.BITS` gets both sizes.
 - **Tests do not count for product code.** When only a test calls your function with an old method, the finding of the function does not change. Copied libraries are not followed.
 - **A mark can stand at the call.** `quantum-check: ignore` on the line of `make_key(1024)` leaves that call out, and so does an entry for its file in `.quantum-check-ignore`. The finding with its size is then listed as marked, with the call that has the mark. When no other call is left, the finding of the function stays, without a size. To accept that one too, mark the line in the function.
-- **A new call can be a new finding.** With a [baseline](#stop-only-on-new-problems-baseline), the first `make_key(1024)` in a new file is new, even if `make_key(3072)` was there before. The line in the function itself stays known, also when its callers go away or their size is no longer clear.
+- **A new call can be a new finding.** With a [baseline](#stop-only-on-new-problems-baseline), the first `make_key(1024)` in a new file is new, even if `make_key(3072)` was there before. The line in the function itself stays known when its callers go away, or when their size is no longer clear. When it takes the size from a table, and no caller says any more which entry, the other sizes of the table are new.
 - **With `--only-files`** only these files are read, so calls from other files are not seen. The same holds for the editor when it checks one file after saving. A folder as the baseline is then read in the same way, so a size can count as new although another file uses it too. A JSON report of the whole project is the better baseline here.
 
 Java and Kotlin work in another way: there each call that gives a method is a finding of its own, and its field `through` has the place of the library call.
 
-Not followed are constants from another file, a key that one file makes and another file uses, values from the settings or the environment, and functions that choose the method with `if` or `switch`. The finding then stays as it is, often without a size, and still lists the calls of the function.
+When the function itself chooses the method, with `if`, `switch` or a table, the report has [a finding for each one](#when-the-code-chooses-the-method).
+
+Not followed are a key that one file makes and another file uses, and what the caller chooses or takes from elsewhere, as in `make_key(SIZES[kind])`, `make_key(1024 if old else 3072)` or `make_key(sizes.OLD_SIZE)`. The finding then stays as it is, often without a size, and still lists the calls of the function.
 
 Some calls can be missing without a note:
 
@@ -420,6 +523,7 @@ Code can say which versions of TLS it takes, which key exchange groups and which
 | --- | --- |
 | `MinVersion: tls.VersionTLS10` | `legacy TLS`, weak today |
 | `maxVersion: 'TLSv1.2'`, or a list with TLS 1.2 and without 1.3 | `TLS`, at risk from quantum. The post quantum key exchange needs TLS 1.3 |
+| `if (!settings.tls13) options.maxVersion = 'TLSv1.2'` | `TLS`, only in the list for a full inventory. A condition decides if TLS 1.3 is used, so look at the setting behind it |
 | `context.set_ecdh_curve("prime256v1")` | `ECC`, at risk from quantum. Only an older key exchange is allowed, so the post quantum one cannot be used |
 | `SSL_CTX_set_cipher_list(ctx, "RC4-SHA")` | `RC4`, weak today |
 | `minVersion: 'TLSv1.2'` | `TLS`, only in the list for a full inventory. It does not change the exit code |
@@ -429,6 +533,18 @@ The newest versions of many libraries choose the post quantum key exchange by th
 The tool shows a setting only when the code has the value itself. A value may also stand in [a constant of the same file](#constants-and-later-steps). It can also come from [the call of a function of your own](#functions-of-your-own). It says nothing when the value comes from another file in another way, from the environment or from the result of a function, or when the code leaves the choice to the library. Code can also change a setting again later, so check the running system. For a server that anybody can reach, `quantum-check web` does that.
 
 If a program needs an old version on purpose, for example to test other servers, [mark the line](#mark-a-finding-you-have-checked).
+
+### Connections, keys and certificates without a method
+
+Many lines use cryptography and name no method. The report lists them too, so that your list is full. They do not count as at risk and do not change the exit code:
+
+| In the code | In the report |
+| --- | --- |
+| A connection with TLS that leaves the version to the library, such as `ssl.create_default_context()` in Python, `SslContextBuilder.forClient()` of Netty, `new SslStream()` in C# or `SSL_new()` in C | `TLS`, only in the list for a full inventory |
+| A key or a certificate that is read, such as `context.load_cert_chain()` in Python, `pool.AppendCertsFromPEM()` in Go or `SSL_CTX_use_PrivateKey_file()` in C | A line under `used, but the method is not clear from the code` |
+| A question to the keychain of Apple for a key, as in `SecItemCopyMatching()` | The method, when the question names it, as in `kSecAttrKeyTypeRSA`. A key with RSA or an elliptic curve is at risk. Without a kind, a line under `used, but the method is not clear from the code` |
+
+When a line reads a key, look at the key itself. A question for a password in the keychain is not listed.
 
 ## Settings of servers
 
@@ -443,8 +559,12 @@ The tool reads the TLS versions, ciphers and key exchange groups that these prog
 | Traefik | YAML and TOML files with any name | `minVersion`, `cipherSuites` and `curvePreferences` in `tls.options` and `serversTransports`, and the `keyType` of new certificates |
 | Envoy | YAML files with any name | The oldest version, the ciphers and the curves in `tls_params` |
 | Postfix | `main.cf` and `master.cf` | The protocols, ciphers and curves of `smtpd`, `smtp`, `lmtp` and `tlsproxy` |
+| Dovecot | `dovecot.conf` and other `.conf` files | `ssl_min_protocol`. The ciphers and curves are not read yet |
 | PostgreSQL | `postgresql.conf` | `ssl_min_protocol_version`, and old ciphers in `ssl_ciphers`. The newest version and the groups are not read yet |
-| OpenSSH, OpenSSL | `sshd_config`, `openssl.cnf` | Key exchanges, host keys, ciphers and versions |
+| MySQL, MariaDB | `my.cnf` | `tls_version`. The ciphers are not read yet |
+| Redis | `redis.conf` and other `.conf` files | `tls-protocols`. The ciphers are not read yet |
+| OpenSSH | `sshd_config` of the server, `ssh_config` of the client, and the files in `sshd_config.d` and `ssh_config.d` | Key exchanges, host keys, ciphers and MACs |
+| OpenSSL | `openssl.cnf` | Versions, ciphers and groups |
 
 Some programs let you name only the versions to leave out. `smtpd_tls_protocols = !SSLv2, !SSLv3` in Postfix leaves TLS 1.0 and 1.1 in, so the report has `legacy TLS` for them. The settings allow these versions. The TLS library on the server can still refuse them.
 
@@ -486,7 +606,7 @@ quantum-check code --cbom inventory.cdx.json ./my-project
 
 This makes a CBOM, which is short for cryptography bill of materials. It is a list of the cryptography that was found, in the open CycloneDX 1.7 format, so other tools can read it. Use a new file name each time. The tool never writes over an older file.
 
-Each entry has what the file shows: the kind of method, its mode and padding, its security level, its identifier (OID), the dates of a certificate and the place in your code. A field that the code does not show stays empty, because a guess in an inventory is worse than a gap. The report ends with a line that counts how many of the fields that India's CERT-In lists for such an inventory are filled.
+Each entry has what the file shows: the kind of method, its mode and padding, its security level, its identifier (OID), the dates of a certificate and the place in your code. A field that the code does not show stays empty, because a guess in an inventory is worse than a gap. When the code does not say which method a call uses, the entry says that too, so that somebody can look there. The report ends with a line that counts how many of the fields that India's CERT-In lists for such an inventory are filled.
 
 The names in certificates can show people and internal servers, so they are left out. `--certificate-names` adds them.
 
@@ -650,7 +770,7 @@ A website check needs the network and no folder:
 docker run --rm ghcr.io/cybrsoldier/quantum-check web --authorized example.com
 ```
 
-The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.18.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
+The image holds the program of the release and nothing else, for Intel, AMD and ARM computers. Use `:0.19.0` at the end of its name to stay on one version. To save a file with `--cbom` or `--sarif`, leave out `:ro`.
 
 ## When newer browsers cannot connect
 
@@ -953,13 +1073,13 @@ Code 2 comes before code 1. A project with both `unknown` and `at_risk` results 
 Each release has a `SHA256SUMS` file, a list of its parts and a signed record of where it was built. With the [GitHub command line tool](https://cli.github.com):
 
 ```sh
-gh attestation verify quantum-check_0.18.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
+gh attestation verify quantum-check_0.19.0_linux_amd64.tar.gz --repo cybrsoldier/quantum-check
 ```
 
 For the Docker image:
 
 ```sh
-gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.18.0 --repo cybrsoldier/quantum-check
+gh attestation verify oci://ghcr.io/cybrsoldier/quantum-check:0.19.0 --repo cybrsoldier/quantum-check
 ```
 
 The Mac download is not registered with Apple yet, so macOS may warn you the first time. Homebrew builds the tool on your own computer, which avoids that.

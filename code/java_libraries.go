@@ -19,6 +19,10 @@ const (
 	javaOneTime     = "com.eatthepath.otp."
 )
 
+// javaSocketFactories are the packages of Apache HttpClient with the class
+// SSLConnectionSocketFactory.
+var javaSocketFactories = []string{"org.apache.http.conn.ssl.", "org.apache.hc.client5.http.ssl."}
+
 // addJavaLibraries adds the classes of well known libraries that are made with
 // new. The names are those of their own documentation, 23 December 2026.
 func addJavaLibraries(made map[string]sourceRule) {
@@ -53,15 +57,15 @@ func addJavaLibraries(made map[string]sourceRule) {
 	add(nimbus+"crypto.", "PasswordBasedEncrypter PasswordBasedDecrypter", derives("PBKDF2"))
 	add(nimbus+"jwk.gen.", "RSAKeyGenerator ECKeyGenerator OctetKeyPairGenerator", sourceRule{})
 
-	// A key that Bouncy Castle holds, which can be read or new.
-	add(bouncyKeys, "RSAKeyParameters RSAPrivateCrtKeyParameters", atRisk("RSA", "", "unknown", classicalRSA))
-	add(bouncyKeys, "ECPrivateKeyParameters ECPublicKeyParameters", atRisk("ECC", "", "unknown", classicalCurve))
-	add(bouncyKeys, "Ed25519PrivateKeyParameters Ed25519PublicKeyParameters", signs("Ed25519"))
-	add(bouncyKeys, "X25519PrivateKeyParameters X25519PublicKeyParameters", atRisk("X25519", "", "key_establishment", classicalAgreement))
-	add(bouncyKeys, "Ed448PrivateKeyParameters Ed448PublicKeyParameters", cEd448Signs)
-	add(bouncyKeys, "X448PrivateKeyParameters X448PublicKeyParameters", cX448Agrees)
-	add(bouncyKeys, "DSAPrivateKeyParameters DSAPublicKeyParameters", signs("DSA"))
-	add(bouncyKeys, "DHPrivateKeyParameters DHPublicKeyParameters", diffieHellman(0))
+	// A key that Bouncy Castle holds. See heldKey for one that is new.
+	add(bouncyKeys, "RSAKeyParameters RSAPrivateCrtKeyParameters", atRisk("RSA", "", "unknown", classicalRSA).loading())
+	add(bouncyKeys, "ECPrivateKeyParameters ECPublicKeyParameters", atRisk("ECC", "", "unknown", classicalCurve).loading())
+	add(bouncyKeys, "Ed25519PrivateKeyParameters Ed25519PublicKeyParameters", signs("Ed25519").loading())
+	add(bouncyKeys, "X25519PrivateKeyParameters X25519PublicKeyParameters", atRisk("X25519", "", "key_establishment", classicalAgreement).loading())
+	add(bouncyKeys, "Ed448PrivateKeyParameters Ed448PublicKeyParameters", cEd448Signs.loading())
+	add(bouncyKeys, "X448PrivateKeyParameters X448PublicKeyParameters", cX448Agrees.loading())
+	add(bouncyKeys, "DSAPrivateKeyParameters DSAPublicKeyParameters", signs("DSA").loading())
+	add(bouncyKeys, "DHPrivateKeyParameters DHPublicKeyParameters", diffieHellman(0).loading())
 	add("org.bouncycastle.openssl.", "PEMParser", byKey(engine.KeyLoading))
 
 	add(jsch, "JSch", ssh)
@@ -69,11 +73,17 @@ func addJavaLibraries(made map[string]sourceRule) {
 	add("org.apache.http.conn.ssl.", "SSLContextBuilder", connectsTLS)
 	add("org.apache.http.ssl.", "SSLContextBuilder", connectsTLS)
 	add("org.apache.hc.core5.ssl.", "SSLContextBuilder", connectsTLS)
+	for _, place := range javaSocketFactories {
+		add(place, "SSLConnectionSocketFactory", connectsTLS)
+	}
+	add("io.netty.handler.ssl.util.", "SelfSignedCertificate", sourceRule{})
+	add("org.eclipse.jetty.util.ssl.", "SslContextFactory SslContextFactory.Client SslContextFactory.Server", connectsTLS)
 	// An address with rights to files of Azure, signed with the key of the account.
 	add("com.azure.storage.", "blob.sas.BlobServiceSasSignatureValues common.sas.AccountSasSignatureValues "+
 		"file.share.sas.ShareServiceSasSignatureValues queue.sas.QueueServiceSasSignatureValues", listed("HMAC-SHA-256", "mac"))
 	add(javaOneTime, "TimeBasedOneTimePasswordGenerator HmacOneTimePasswordGenerator", sourceRule{})
 	addJavaPackages(add)
+	addWholeJavaLibraries(add)
 }
 
 // javaStatic are the calls on a class, by the whole name of the call.
@@ -130,6 +140,24 @@ var javaStatic = func() map[string]sourceRule {
 	for _, place := range []string{"org.apache.http.ssl.", "org.apache.http.conn.ssl.", "org.apache.hc.core5.ssl."} {
 		add(place+"SSLContexts", "custom createDefault createSystemDefault", connectsTLS)
 	}
+	for _, place := range javaSocketFactories {
+		add(place+"SSLConnectionSocketFactory", "getSocketFactory getSystemSocketFactory", connectsTLS)
+	}
+	add("org.apache.hc.client5.http.ssl.SSLConnectionSocketFactoryBuilder", "create", connectsTLS)
+	add("org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder", "create", connectsTLS)
+	add("org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy", "createDefault createSystemDefault getDefault getSystemDefault", connectsTLS)
+	add("javax.net.ssl.SSLContext", "getDefault", connectsTLS)
+	add("javax.net.ssl.SSLSocketFactory", "getDefault", connectsTLS)
+	add("javax.net.ssl.SSLServerSocketFactory", "getDefault", connectsTLS)
+	for _, netty := range []string{"io.netty.", "io.grpc.netty.shaded.io.netty."} { // gRPC has a copy of it inside.
+		add(netty+"handler.ssl.SslContextBuilder", "forClient forServer", connectsTLS)
+		add(netty+"handler.ssl.SslContext", "newClientContext newServerContext", connectsTLS)
+	}
+	for _, place := range []string{"io.grpc.netty.", "io.grpc.netty.shaded.io.grpc.netty."} {
+		add(place+"GrpcSslContexts", "forClient forServer", connectsTLS)
+	}
+	add("io.grpc.TlsChannelCredentials", "create newBuilder", connectsTLS)
+	add("io.grpc.TlsServerCredentials", "create newBuilder", connectsTLS)
 	add("org.apache.http.ssl.SSLContextBuilder", "create", connectsTLS)
 	add("org.apache.hc.core5.ssl.SSLContextBuilder", "create", connectsTLS)
 	add("at.favre.lib.crypto.bcrypt.BCrypt", "withDefaults with verifyer", derives("bcrypt"))
@@ -159,13 +187,12 @@ var javaStatic = func() map[string]sourceRule {
 	add(nimbus+"jwk.OctetKeyPair", "parse", atRisk("ECC", "", engine.KeyLoading, classicalKeyLoaded))
 	add(nimbus+"jwk.JWK", "parse parseFromPEMEncodedObjects", byKey(engine.KeyLoading))
 	add(nimbus+"jwk.JWKSet", "parse load", byKey(engine.KeyLoading))
-	add("org.jose4j.jwk.RsaJwkGenerator", "generateJwk", atRisk("RSA", "", "key_generation", jsKeyGeneration))
-	add("org.jose4j.jwk.EcJwkGenerator", "generateJwk", atRisk("ECC", "", "key_generation", jsKeyGeneration))
 
 	ssh := listed("SSH", "key_establishment")
 	add("org.apache.sshd.client.SshClient", "setUpDefaultClient", ssh)
 	add("org.apache.sshd.server.SshServer", "setUpDefaultServer", ssh)
 	addJavaPackageCalls(add)
+	addWholeJavaCalls(add)
 	return calls
 }()
 
@@ -192,6 +219,17 @@ func (s *boundSource) javaLibraryObject(class string, call sourceCall) []sourceR
 			return macWith(hash)
 		}
 		return []sourceRule{listed("HMAC", "mac")}
+	case "io.netty.handler.ssl.util.SelfSignedCertificate": // It makes a key: new SelfSignedCertificate("name", "EC", 256)
+		rule := atRisk("RSA", "", "key_generation", jsKeyGeneration)
+		for _, one := range arguments {
+			if one.text == "EC" {
+				return []sourceRule{atRisk("ECC", "", "key_generation", jsKeyGeneration)}
+			}
+		}
+		if len(arguments) < 2 {
+			rule = rule.sizedAs(2048)
+		}
+		return []sourceRule{rule}
 	case springDigest, javaDigestUtils, javaDigestUtils + ".getDigest": // new DigestUtils("SHA-256")
 		name, plain := s.javaText(first)
 		if first.plain && first.dotted {
@@ -231,9 +269,12 @@ func (s *boundSource) javaLibraryObject(class string, call sourceCall) []sourceR
 		}
 		return []sourceRule{atRisk("ECC", "", "key_generation", jsKeyGeneration)}
 	}
-	return s.javaPackageObject(class, arguments)
+	if rules := s.javaPackageObject(class, arguments); len(rules) != 0 {
+		return rules
+	}
+	return s.javaWholeObject(class, call, arguments)
 }
 
 // javaRoots are the first words of the packages of these libraries, for a class
 // by its whole name.
-var javaRoots = wordSet("org com io at de net dev tech supranational korlibs")
+var javaRoots = wordSet("org com io at de net dev tech supranational korlibs okhttp3 android jdk sun ch")
